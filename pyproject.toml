@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reelsift"
-version = "1.0.0"
+version = "1.1.0"
 description = "Find the footage worth keeping, drop the copies, compress the rest. Local, private, reviewable from your phone."
 readme = "README.md"
 license = "GPL-3.0-or-later"

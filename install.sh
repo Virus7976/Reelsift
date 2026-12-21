@@ -1,12 +1,12 @@
 #!/usr/bin/env sh
 # Reelsift installer for macOS and Linux.
-#   curl -fsSL https://raw.githubusercontent.com/Virus7976/video-photo-dedup-videos/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Virus7976/Reelsift/main/install.sh | sh
 # Options:  ... | sh -s -- --no-ai     (smallest install: sorting by name, size and copies only)
 #           ... | sh -s -- --cuda      (Linux with an NVIDIA card)
 # Installs into its own folder (~/.local/share/reelsift), links `reelsift` into ~/.local/bin, and touches nothing else.
 # Run it again any time to update. Remove: rm -rf ~/.local/share/reelsift ~/.local/bin/reelsift
 set -eu
-REPO="Virus7976/video-photo-dedup-videos"
+REPO="Virus7976/Reelsift"
 HOME_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/reelsift"
 BIN="$HOME/.local/bin"
 EXTRA="[ai]"; REF=""

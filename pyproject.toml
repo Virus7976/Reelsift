@@ -37,9 +37,9 @@ dev = ["pytest>=8", "build>=1"]
 reelsift = "reelsift.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/Virus7976/video-photo-dedup-videos"
-Releases = "https://github.com/Virus7976/video-photo-dedup-videos/releases"
-Issues = "https://github.com/Virus7976/video-photo-dedup-videos/issues"
+Homepage = "https://github.com/Virus7976/Reelsift"
+Releases = "https://github.com/Virus7976/Reelsift/releases"
+Issues = "https://github.com/Virus7976/Reelsift/issues"
 
 [tool.setuptools]
 packages = ["reelsift"]

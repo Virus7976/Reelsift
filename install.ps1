@@ -1,5 +1,5 @@
 # Reelsift installer for Windows.
-#   irm https://raw.githubusercontent.com/Virus7976/video-photo-dedup-videos/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/Virus7976/Reelsift/main/install.ps1 | iex
 # Options (download the script first to pass them):  -NoAI  (smallest install: sorting by name, size and copies only)
 #                                                     -Cpu   (AI without the graphics card)
 # Installs into its own folder (%LOCALAPPDATA%\Programs\Reelsift), adds `reelsift` to your PATH, and touches nothing else.
@@ -7,7 +7,7 @@
 param([switch]$NoAI, [switch]$Cpu, [string]$Ref = '')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$repo = 'Virus7976/video-photo-dedup-videos'
+$repo = 'Virus7976/Reelsift'
 $home_ = "$env:LOCALAPPDATA\Programs\Reelsift"
 
 function Say($t) { Write-Host "  $t" -ForegroundColor DarkGray }

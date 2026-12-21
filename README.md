@@ -9,15 +9,15 @@
 Point it at years of videos and photos. It finds the footage worth keeping, the copies you forgot you made,<br>
 and the hours of pocket footage in between. You decide, from your desk or your couch. Nothing leaves your computer.
 
-[![Release](https://img.shields.io/github/v/release/Virus7976/video-photo-dedup-videos?style=for-the-badge&color=7C4DFF&labelColor=000000&label=release)](https://github.com/Virus7976/video-photo-dedup-videos/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Virus7976/video-photo-dedup-videos/total?style=for-the-badge&color=7C4DFF&labelColor=000000)](https://github.com/Virus7976/video-photo-dedup-videos/releases)
-[![Tests](https://img.shields.io/github/actions/workflow/status/Virus7976/video-photo-dedup-videos/ci.yml?branch=main&style=for-the-badge&color=7C4DFF&labelColor=000000&label=tests)](https://github.com/Virus7976/video-photo-dedup-videos/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Virus7976/Reelsift?style=for-the-badge&color=7C4DFF&labelColor=000000&label=release)](https://github.com/Virus7976/Reelsift/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Virus7976/Reelsift/total?style=for-the-badge&color=7C4DFF&labelColor=000000)](https://github.com/Virus7976/Reelsift/releases)
+[![Tests](https://img.shields.io/github/actions/workflow/status/Virus7976/Reelsift/ci.yml?branch=main&style=for-the-badge&color=7C4DFF&labelColor=000000&label=tests)](https://github.com/Virus7976/Reelsift/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0-7C4DFF?style=for-the-badge&labelColor=000000)](LICENSE)
 <br>
 [![Windows](https://img.shields.io/badge/Windows-000000?style=for-the-badge&logo=windows&logoColor=white)](#install)
 [![macOS](https://img.shields.io/badge/macOS-000000?style=for-the-badge&logo=apple&logoColor=white)](#install)
 [![Linux](https://img.shields.io/badge/Linux-000000?style=for-the-badge&logo=linux&logoColor=white)](#install)
-[![Android](https://img.shields.io/badge/Android_app-000000?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Virus7976/video-photo-dedup-videos/releases/latest)
+[![Android](https://img.shields.io/badge/Android_app-000000?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Virus7976/Reelsift/releases/latest)
 
 [**Install**](#install) · [**Quick start**](#quick-start) · [**How it decides**](#how-it-decides) · [**Settings**](#settings) · [**Phone app**](#the-phone-app) · [**FAQ**](#faq)
 
@@ -107,18 +107,18 @@ flowchart LR
 <tr><td><b>Windows</b><br><sub>PowerShell</sub></td><td>
 
 ```powershell
-irm https://raw.githubusercontent.com/Virus7976/video-photo-dedup-videos/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Virus7976/Reelsift/main/install.ps1 | iex
 ```
 </td></tr>
 <tr><td><b>macOS · Linux</b></td><td>
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Virus7976/video-photo-dedup-videos/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Virus7976/Reelsift/main/install.sh | sh
 ```
 </td></tr>
 <tr><td><b>Phone</b><br><sub>Android 8+</sub></td><td>
 
-Download **`Reelsift-vX.Y.Z.apk`** from the [latest release](https://github.com/Virus7976/video-photo-dedup-videos/releases/latest) and open it. It is 44 KB.
+Download **`Reelsift-vX.Y.Z.apk`** from the [latest release](https://github.com/Virus7976/Reelsift/releases/latest) and open it. It is 44 KB.
 </td></tr>
 </table>
 
@@ -139,7 +139,7 @@ The installer finds or installs Python 3.10+ and ffmpeg. It puts Reelsift in its
 Or with pip / pipx yourself, from a release file or straight from GitHub:
 
 ```sh
-pipx install "reelsift[ai] @ https://github.com/Virus7976/video-photo-dedup-videos/archive/refs/heads/main.zip"
+pipx install "reelsift[ai] @ https://github.com/Virus7976/Reelsift/archive/refs/heads/main.zip"
 ```
 
 | Extra | Adds | Runs on |
@@ -530,7 +530,7 @@ Releases are built by GitHub Actions. To make one:
 2. Write `docs/releases/vX.Y.Z.md`.
 3. `scripts/release.ps1 -Version X.Y.Z` bumps every version, tags and pushes.
 
-The workflow runs every test, builds the APK, wheel and source package, attests them, and publishes the release. Check any download with `gh attestation verify <file> -R Virus7976/video-photo-dedup-videos`.
+The workflow runs every test, builds the APK, wheel and source package, attests them, and publishes the release. Check any download with `gh attestation verify <file> -R Virus7976/Reelsift`.
 
 <br>
 

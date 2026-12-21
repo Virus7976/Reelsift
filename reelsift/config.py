@@ -164,7 +164,7 @@ def expand(p: str) -> str:
 
 
 STARTER = r'''# Reelsift settings. Every line is optional: delete what you don't need.
-# Paths may use ~ for your home folder. Full reference: https://github.com/Virus7976/video-photo-dedup-videos#settings
+# Paths may use ~ for your home folder. Full reference: https://github.com/Virus7976/Reelsift#settings
 
 [library]
 # Folders to clean up. Reelsift only reads them; nothing is moved or deleted until you say so.

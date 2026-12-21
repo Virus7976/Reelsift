@@ -4,7 +4,7 @@
 $ErrorActionPreference = 'Stop'
 $dir = "$env:USERPROFILE\.reelsift-signing"
 $jks = "$dir\release.jks"
-$repo = 'Virus7976/video-photo-dedup-videos'
+$repo = 'Virus7976/Reelsift'
 
 if (Test-Path $jks) {
     Write-Host "Using the key that is already at $jks."

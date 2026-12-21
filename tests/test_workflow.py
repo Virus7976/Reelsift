@@ -87,9 +87,9 @@ def test_people_naming(lib):
 @needs_ffmpeg
 def test_photos_are_filed_whole_with_names_and_index(lib):
     from reelsift import catalog, compress, review
-    from PIL import Image
     trip = lib / "src" / "Trip"
-    Image.new("RGB", (64, 48), (200, 40, 40)).save(trip / "IMG_20240714_101010.jpg", quality=95)
+    subprocess.run([find_tool("ffmpeg"), "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x48", "-frames:v", "1",
+                    str(trip / "IMG_20240714_101010.jpg")], check=True)
     make_video(trip / "real.mp4", 2)
     before = (trip / "IMG_20240714_101010.jpg").read_bytes()
     catalog.scan("src"); catalog.hash_sources(); catalog.classify()
@@ -105,8 +105,13 @@ def test_photos_are_filed_whole_with_names_and_index(lib):
     rows = log.execute("SELECT src, out, status, meta FROM done").fetchall()
     assert {r[2] for r in rows} == {"copied", "done"} or {r[2] for r in rows} == {"copied"}
     photo = next(r for r in rows if r[0].endswith(".jpg"))
-    with Image.open(photo[1]) as a, Image.open(photo[0]) as b:              # the picture itself is never re-encoded
-        assert a.size == b.size and a.tobytes() == b.tobytes()
+    try:
+        from PIL import Image
+        with Image.open(photo[1]) as a, Image.open(photo[0]) as b:          # the picture itself is never re-encoded
+            assert a.size == b.size and a.tobytes() == b.tobytes()
+    except ImportError:                                                     # no Pillow: without ExifTool nothing is added
+        if not find_tool("exiftool"):
+            assert open(photo[1], "rb").read() == open(photo[0], "rb").read()
     assert os.path.getsize(photo[1]) >= os.path.getsize(photo[0])            # never shrunk (metadata may be added)
     assert os.path.basename(photo[1]).endswith("_IMG_20240714_101010_v1.jpg")
     assert json.loads(photo[3])["original"] == photo[0]
@@ -117,10 +122,11 @@ def test_photos_are_filed_whole_with_names_and_index(lib):
     assert len(lines) == 2 and all(not os.path.isabs(x["file"]) for x in lines)
 
 
+@needs_ffmpeg
 @pytest.mark.skipif(not find_tool("exiftool"), reason="exiftool not installed")
 def test_metadata_written_into_the_file(lib, tmp_path):
-    from PIL import Image
-    p = str(tmp_path / "a.jpg"); Image.new("RGB", (32, 32)).save(p)
+    p = str(tmp_path / "a.jpg")
+    subprocess.run([find_tool("ffmpeg"), "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=32x32", "-frames:v", "1", p], check=True)
     rec = dict(original="C:/phone/a.jpg", people=["Alex", "Zoë"], title="Hockey", description="Two kids.\nOn ice.",
                tags=["hockey", "ice"], speech="Go Alex go", subject="hockey", what="alex scores")
     assert filing.write_metadata(p, rec)

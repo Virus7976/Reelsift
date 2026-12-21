@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reelsift"
+version = "1.0.0"
+description = "Find the footage worth keeping, drop the copies, compress the rest. Local, private, reviewable from your phone."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Virus7976" }]
+keywords = ["video", "photos", "duplicates", "dedupe", "compress", "ffmpeg", "clip", "media-library", "gopro", "nas"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Multimedia :: Video",
+  "Environment :: Web Environment",
+]
+dependencies = [
+  "numpy>=1.24",
+  "psutil>=5.9",
+  "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+# Footage analysis: scenes, faces, good parts, near-duplicates. CPU, or Apple's Neural Engine on a Mac.
+ai = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16", "onnxruntime>=1.17"]
+# The same, on any DirectX 12 graphics card in Windows (NVIDIA, AMD, Intel).
+ai-directml = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16", "onnxruntime-directml>=1.17"]
+# The same, on an NVIDIA card with CUDA (Linux / Windows).
+ai-cuda = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16", "onnxruntime-gpu>=1.17"]
+dev = ["pytest>=8", "build>=1"]
+
+[project.scripts]
+reelsift = "reelsift.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Virus7976/video-photo-dedup-videos"
+Releases = "https://github.com/Virus7976/video-photo-dedup-videos/releases"
+Issues = "https://github.com/Virus7976/video-photo-dedup-videos/issues"
+
+[tool.setuptools]
+packages = ["reelsift"]
+
+[tool.setuptools.package-data]
+reelsift = ["web/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Your own settings and data never go in the repo
+reelsift.toml
+*.db
+phone_key.txt
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.jks
+*.keystore
+captures/
+.kotlin/
+
+# OS
+.DS_Store
+Thumbs.db

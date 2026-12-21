@@ -1,0 +1,205 @@
+"""Settings. One TOML file; every value has a default, so an empty file works.
+
+Look-up order for the file: --config PATH, $REELSIFT_CONFIG, ./reelsift.toml, ~/.config/reelsift/reelsift.toml.
+`reelsift init` writes a commented starter file.
+"""
+from __future__ import annotations
+
+import copy
+import os
+import sys
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover
+    import tomli as tomllib
+
+DEFAULTS: dict = {
+    "library": {
+        # Folders to clean up. Reelsift only ever reads them.
+        "sources": [],
+        # Read-only places where your good copies already live (a NAS, a backup drive). Files found
+        # there are "already safe". Reelsift never writes to them.
+        "archive": [],
+        # Where the index, thumbnails, previews and your choices are kept.
+        "workdir": "~/.reelsift",
+    },
+    "scan": {
+        "skip_dirs": ["$recycle.bin", "system volume information", "@recently-snapshot", "@recycle",
+                      ".@__thumb", "@eadir", ".streams", ".trash", ".trashes", ".spotlight-v100",
+                      ".fseventsd", "lost+found", "node_modules", "__pycache__", ".git"],
+        "min_dup_size_kb": 64,
+        "hash_workers": 4,
+    },
+    "rules": {
+        # Regular expressions, matched against the lower-case path written with forward slashes.
+        # Your own rules run before the built-in ones.
+        "junk": [],      # [{pattern = "...", reason = "..."}]  never worth keeping
+        "decide": [],    # [{pattern = "...", reason = "..."}]  ask me
+        "keep": [],      # [{pattern = "...", reason = "..."}]  always keep
+        "use_builtin": True,
+        # When the same file is in several places, the copy kept is the one whose path scores best:
+        # each prefer word adds, each avoid word subtracts.
+        "prefer_words": ["/projects/", "/edits/", "/final"],
+        "avoid_words": ["/temp", "/tmp", "copy", "(1)", "(2)", "backup", "/downloads", "compressed",
+                        "new folder", "/test"],
+    },
+    "ai": {
+        "enabled": True,
+        "device": "auto",          # auto | cpu | cuda | directml | coreml
+        "faces": True,
+        "decode_threads": 6,
+        "model_url": "https://huggingface.co/immich-app",
+        # What a moment worth keeping looks like, and what "nothing" looks like. Edit freely.
+        "good_scenes": ["people smiling and having fun", "friends laughing together", "a group of people at a party",
+                        "a beautiful scenic landscape", "an aerial drone view of scenery", "a sunset over the water",
+                        "an exciting action sports moment", "a person doing a jump or a trick", "kids playing",
+                        "a dog playing", "a family gathering", "a person talking to the camera",
+                        "people at the beach", "a city skyline", "a concert or a live show"],
+        "dead_scenes": ["the inside of a pocket", "a close-up of the ground", "a blurry dark image", "a black screen",
+                        "a ceiling", "a carpet or floor up close", "a blurry photo of a car interior", "a wall up close",
+                        "a finger covering the camera lens", "a blurry out of focus image"],
+    },
+    "repeats": {
+        "same_look": 0.95,         # always the same thing, whatever the date
+        "similar_look": 0.92,      # the same thing if filmed close together ...
+        "similar_days": 3,         # ... within this many days
+        "copy_frame_match": 0.86,  # frame-by-frame match for "the same recording saved twice"
+        "copy_length_tolerance": 0.003,
+    },
+    "trim": {
+        # A good video is kept whole. A cut is only suggested when a clip is mostly nothing.
+        "min_dead_run_sec": 30,
+        "min_cut_sec": 60,
+        "min_cut_fraction": 0.30,
+    },
+    "review": {
+        "port": 8770,
+        "host": "127.0.0.1",
+        "learn_after": 20,         # choices before the model offers bulk suggestions
+        "sure_keep": 0.85,
+        "sure_delete": 0.15,
+        "preview_height": 720,
+    },
+    "compress": {
+        "output": "~/Reelsift/Kept",
+        "staging": "",             # compress here first, then copy to output. Empty: <workdir>/outbox
+        "staging_max_gb": 150,
+        "name": "{yyyy}/{yyyy}-{mm}/{date}_{stem}",
+        "video_codec": "libx265",  # libx265 | libx264 | libsvtav1 | hevc_nvenc | ...
+        "crf": 24,
+        "preset": "medium",
+        "extra_video_args": ["-profile:v", "main", "-x265-params", "log-level=error"],
+        "max_long_side": 1920,
+        "max_short_side": 1080,
+        "audio_codec": "aac",
+        "audio_bitrate": "128k",
+        "copy_if_ratio_above": 0.95,   # compressing didn't help: copy the original as it is
+        "priority": "below_normal",    # below_normal | idle | normal
+        "pause_for_games": True,
+        "pause_processes": [],         # extra program names (or path parts) that should pause compression
+        "resume_after_sec": 180,
+        "keep_awake": True,
+        "recheck_minutes": 10,
+    },
+}
+
+_CFG: dict | None = None
+_PATH: str | None = None
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def find_file(explicit: str | None = None) -> str | None:
+    for p in (explicit, os.environ.get("REELSIFT_CONFIG"), os.path.join(os.getcwd(), "reelsift.toml"),
+              os.path.join(os.path.expanduser("~"), ".config", "reelsift", "reelsift.toml")):
+        if p and os.path.isfile(p):
+            return os.path.abspath(p)
+    return None
+
+
+def load(explicit: str | None = None) -> dict:
+    global _CFG, _PATH
+    _PATH = find_file(explicit)
+    if explicit and not _PATH:
+        raise SystemExit(f"config file not found: {explicit}")
+    user = {}
+    if _PATH:
+        with open(_PATH, "rb") as f:
+            text = f.read().decode("utf-8-sig")   # Notepad / PowerShell may save with a byte-order mark
+        try:
+            user = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            raise SystemExit(f"{_PATH}: {e}\nTip: Windows paths need forward slashes or single quotes: 'D:\\Videos' or \"D:/Videos\"")
+    _CFG = _merge(DEFAULTS, user)
+    _CFG["library"]["workdir"] = expand(_CFG["library"]["workdir"])
+    return _CFG
+
+
+def cfg() -> dict:
+    return _CFG if _CFG is not None else load()
+
+
+def path() -> str | None:
+    return _PATH
+
+
+def set_for_tests(over: dict) -> dict:
+    global _CFG
+    _CFG = _merge(DEFAULTS, over)
+    _CFG["library"]["workdir"] = expand(_CFG["library"]["workdir"])
+    return _CFG
+
+
+def expand(p: str) -> str:
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(p))) if p else p
+
+
+STARTER = r'''# Reelsift settings. Every line is optional: delete what you don't need.
+# Paths may use ~ for your home folder. Full reference: https://github.com/Virus7976/video-photo-dedup-videos#settings
+
+[library]
+# Folders to clean up. Reelsift only reads them; nothing is moved or deleted until you say so.
+sources = [{sources}]
+# Where your good copies already live (NAS, backup drive). Read-only: used to spot "already safe" files.
+archive = []
+# Index, thumbnails and your choices.
+workdir = "~/.reelsift"
+
+[ai]
+enabled = true          # false = duplicates by checksum only: tiny, fast, no models
+device = "auto"         # auto | cpu | cuda | directml | coreml
+faces = true
+
+[review]
+port = 8770
+
+[compress]
+output = "~/Reelsift/Kept"
+video_codec = "libx265"
+crf = 24
+preset = "medium"
+max_long_side = 1920
+max_short_side = 1080
+pause_for_games = true
+
+# Your own rules (regex on the lower-case path, with / separators). Examples:
+# [[rules.junk]]
+# pattern = "/davinci resolve/cache/"
+# reason = "Editor cache"
+# [[rules.keep]]
+# pattern = "/weddings/"
+# reason = "Client work"
+'''
+
+
+def starter(sources: list[str]) -> str:
+    return STARTER.replace("{sources}", ", ".join('"' + s.replace("\\", "/") + '"' for s in sources))

@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reelsift</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#e3e6eb;--keep:#2e7d32;--trim:#00838f;--best:#6a1b9a;--del:#c62828;--skip:#78909c;--acc:#1565c0}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e9ee;--mute:#9aa3af;--line:#2c323b}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 20px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0}.prog{flex:1;min-width:240px}.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;display:flex}.bar i{display:block;height:100%}
+.mute{color:var(--mute)}.small{font-size:12px}nav{display:flex;gap:4px}nav button{border:1px solid var(--line);background:none;color:var(--ink);padding:6px 12px;border-radius:16px;cursor:pointer}
+nav button.on{background:var(--ink);color:var(--card)}main{max-width:1200px;margin:0 auto;padding:16px 20px 80px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:0 0 14px;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;transition:opacity .25s,transform .25s}
+.card.active{outline:2px solid var(--acc)}.card.gone{opacity:0;transform:translateX(40px)}
+.media{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.media img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;background:#0002}
+.clipbox{grid-column:1/-1;position:relative}.clipbox video{width:100%;max-height:300px;background:#000;border-radius:6px}
+.title{font-size:16px;font-weight:600;word-break:break-word}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chip{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:2px 9px;font-size:12px}
+.ppl{display:flex;gap:6px;margin:6px 0}.ppl img{width:38px;height:38px;border-radius:50%;object-fit:cover;border:2px solid var(--line)}
+.sugg{margin:8px 0;padding:8px 10px;border-radius:8px;background:var(--bg)}.meter{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--del),#f9a825,var(--keep));position:relative;margin:6px 0}
+.meter b{position:absolute;top:-4px;width:3px;height:14px;background:var(--ink);border-radius:2px}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.acts button{border:0;border-radius:8px;padding:8px 12px;color:#fff;cursor:pointer;font-weight:600}
+.acts button small{font-weight:400;opacity:.85}.k{background:var(--keep)}.t{background:var(--trim)}.b{background:var(--best)}.d{background:var(--del)}.s{background:var(--skip)}.u{background:var(--acc)}
+.done{font-weight:600}.files{grid-column:1/-1;border-top:1px solid var(--line);padding-top:10px}
+table{width:100%;border-collapse:collapse}td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:13px}
+td img{height:44px;border-radius:3px}.tl{width:220px;height:22px;cursor:pointer;display:block}.r{text-align:right;white-space:nowrap}
+.bulk{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}.bulk .card{display:block}
+.big{font-size:22px;font-weight:700}.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 12px;cursor:pointer}
+.btn.pri{background:var(--acc);color:#fff;border:0}.note{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;padding:10px 14px;margin-bottom:14px}
+#modal{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:10}#modal.on{display:flex}
+#modal .in{background:var(--card);border-radius:10px;padding:14px;width:min(1100px,95vw)}#modal video{width:100%;max-height:70vh;background:#000}
+#modal canvas{width:100%;height:34px;cursor:pointer;display:block;margin-top:6px}kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font-size:11px}
+@media (max-width:820px){.card{grid-template-columns:1fr}header{padding:8px 12px}main{padding:10px}}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin:10px 0}
+.tile{border:2px solid var(--line);border-radius:8px;padding:6px;cursor:pointer;opacity:.55;transition:opacity .15s}.tile.on{border-color:var(--keep);opacity:1}
+.tile .th{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;margin-bottom:4px}.tile .th img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:3px}
+.tile .ppl img{width:26px;height:26px}
+.reel video{width:100%;max-height:420px;background:#000;border-radius:6px;display:none;margin:8px 0}
+.strip{display:flex;gap:4px;overflow-x:auto;margin-top:6px;padding-bottom:4px}.sh{flex:none;height:90px;min-width:120px;background:#0003;border-radius:4px;cursor:pointer;position:relative;border:2px solid transparent}
+.sh.on{border-color:var(--acc)}.sh span{position:absolute;bottom:2px;left:3px;font-size:11px;color:#fff;text-shadow:0 0 3px #000}
+.flip{width:100%;aspect-ratio:16/9;background-repeat:no-repeat;border-radius:6px;background-color:#000}
+</style></head><body>
+<header>
+  <h1>Reelsift</h1>
+  <div class="prog"><div class="bar" id="bar"></div><div class="small mute" id="progtxt">loading…</div></div>
+  <nav id="nav">
+    <button data-m="repeats" class="on">Repeats</button>
+    <button data-m="uncertain">To review</button>
+    <button data-m="days">Days</button>
+    <button data-m="sure">Model is sure</button>
+    <button data-m="bulk">Bulk approvals</button>
+    <button data-m="decided">Decided</button>
+  </nav>
+</header>
+<main id="main"></main>
+<div id="modal"><div class="in"><div style="display:flex;justify-content:space-between;align-items:center"><b id="mtitle"></b><span><button class="btn" id="mopen">Open in player</button> <button class="btn" id="mclose">Close (Esc)</button></span></div>
+<video id="mvid" controls></video><canvas id="mtl" width="1000" height="34"></canvas>
+<div class="small mute">Brighter green = stand-out parts · red = dead footage (nothing happening) · click to jump. <label><input type="checkbox" id="mskip" checked> skip dead parts while playing</label></div></div></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const GB=b=>b>=1e9?(b/1e9).toFixed(b>=1e11?0:1)+' GB':(b/1e6).toFixed(0)+' MB';
+const T=s=>{s=Math.round(s||0);return s>=3600?`${s/3600|0}:${String(s%3600/60|0).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${s/60|0}:${String(s%60).padStart(2,'0')}`};
+const LABEL={keep:'Keep whole',trim:'Keep, cut the dead part',best:'Best clips only',delete:'Delete',skip:'Later',apply:'Done',keepall:'Kept all'};
+const COLOR={keep:'var(--keep)',trim:'var(--trim)',best:'var(--best)',delete:'var(--del)',skip:'var(--skip)',apply:'var(--acc)',keepall:'var(--keep)'};
+let mode='repeats', S=null, items=[], offset=0, total=0, active=0;
+async function api(u,body){const r=await fetch(u,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});return r.json()}
+function head(){
+  const d=S.decided_size, del=d.delete||0, kept=(d.keep||0)+(d.trim||0)+(d.best||0), todo=S.todo_size, bulkOk=S.bulk.filter(b=>b.approved).reduce((a,b)=>a+b.size,0), rep=S.repeats.freed;
+  const all=kept+del+todo||1;
+  $('#bar').innerHTML=`<i style="width:${kept/all*100}%;background:var(--keep)"></i><i style="width:${del/all*100}%;background:var(--del)"></i>`;
+  $('#progtxt').innerHTML=`${S.decided} of ${S.groups} groups decided · ${GB(todo)} left to look at · approved to free: <b>${GB(del+bulkOk+rep)}</b> · `+
+   (S.n_labels<6?`it starts learning after 3 keeps + 3 deletes and suggests in bulk after ~20+ choices; for now it guesses from the footage`:`model learned from ${S.n_labels} choices`+(S.cv?` (≈${Math.round(S.cv*100)}% agreement on your past choices)`:''));
+}
+async function load(m,keep){
+  mode=m; document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.m==m));
+  S=await api('/api/summary'); head();
+  if(m=='bulk') return bulk();
+  if(m=='sure') return sure();
+  if(m=='repeats') return repeats(keep);
+  if(m=='days') return days(keep);
+  if(!keep){offset=0;items=[]}
+  const q=await api(`/api/queue?mode=${m}&offset=${offset}&limit=20`); total=q.total; items=items.concat(q.items); render();
+}
+function intro(){
+  if(mode!='uncertain') return '';
+  return `<div class="note"><b>How this works:</b> each card is one shoot or folder. Decide once per group; it learns from you and shows the ones it is least sure about first, biggest first.
+  Good videos are kept <b>whole</b> (compressed later), so every part stays available for editing. Hover the preview to play the stand-out parts it found.
+  Keys: <kbd>K</kbd> keep whole · <kbd>T</kbd> cut a long dead stretch (only offered when the camera was clearly left running) · <kbd>D</kbd> delete · <kbd>S</kbd> later · <kbd>F</kbd> show files · <kbd>↑</kbd><kbd>↓</kbd> move.
+  Nothing is deleted here – this only records your choices.</div>`;
+}
+function card(g,i){
+  const samples=g.samples.map(s=>`<img loading="lazy" src="${s}">`).join('');
+  const clip=g.segs&&g.segs.length?`<div class="clipbox"><video muted playsinline preload="none" data-segs='${esc(JSON.stringify(g.segs)).replace(/'/g,'&#39;')}' poster="${g.samples[0]||''}"></video>
+     <div class="small mute">Hover to play ${g.segs.length} stand-out part${g.segs.length>1?'s':''} <span class="segname"></span> · found ${g.ngood} across the best ${Math.min(4,g.vids)} video${g.vids>1?'s':''} · <a href="#" data-play="${g.segs[0][0]}" data-title="${esc(g.segs[0][3])}">full video</a></div></div>`:'';
+  const kinds=Object.entries(g.kinds).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k} ${GB(v)}`).join(' · ');
+  const ppl=g.people.map(p=>`<img title="${esc(p[3]||('Person '+p[0]))} – ${p[1]} faces" src="${p[2]}">`).join('');
+  const pct=Math.round(g.p*100);
+  const sugg=g.p>=.5?`Suggest <b style="color:var(--keep)">keep</b> (${pct}%)`:`Suggest <b style="color:var(--del)">delete</b> (${100-pct}%)`;
+  const done=g.action?`<div class="done" style="color:${COLOR[g.action]}">✓ ${LABEL[g.action]}${g.source=='model'?' (accepted model suggestion)':''}</div>`:'';
+  return `<div class="card${i==active?' active':''}" data-i="${i}" id="c${i}">
+   <div class="media">${samples||'<div class="mute small">no preview (not a photo/video folder)</div>'}${clip}</div>
+   <div><div class="title">${esc(g.title)}</div><div class="small mute" style="word-break:break-all">${esc(g.folder)}</div>
+    <div class="chips"><span class="chip"><b>${GB(g.size)}</b></span><span class="chip">${g.n} files</span>${g.days?`<span class="chip">${g.days[0]==g.days[1]?g.days[0]:g.days[0]+' → '+g.days[1]}</span>`:''}
+     ${g.makes.map(m=>`<span class="chip">${esc(m)}</span>`).join('')}${g.gps?`<a class="chip" target="_blank" href="https://www.openstreetmap.org/?mlat=${g.gps[0]}&mlon=${g.gps[1]}#map=13/${g.gps[0]}/${g.gps[1]}">📍 map</a>`:''}</div>
+    <div class="small mute">${kinds}${g.nrep?` · <a href="#" data-gorep>${g.nrep} video${g.nrep>1?'s':''} also in Repeats</a> (a choice there wins)`:''}</div>${ppl?`<div class="ppl">${ppl}</div>`:''}
+    <div class="sugg">${sugg}<div class="meter"><b style="left:${pct}%"></b></div><div class="small mute">${g.why.map(esc).join(' · ')}</div></div>
+    ${done}
+    <div class="acts">
+     <button class="k" data-a="keep">Keep whole <small>K</small></button>
+     ${g.trim_save>0?`<button class="t" data-a="trim">Keep, cut “camera left running” parts <small>T · saves ${GB(g.trim_save)}</small></button>`:''}
+     <button class="d" data-a="delete">Delete <small>D · ${GB(g.size)}</small></button>
+     <button class="s" data-a="skip">Later <small>S</small></button>
+     ${g.action?`<button class="u" data-a="undo">Undo</button>`:''}
+     <button class="btn" data-files>Files <small>F</small></button>
+    </div></div></div>`;
+}
+function render(){
+  if(!items.length){$('#main').innerHTML=intro()+`<p class="mute">Nothing here${mode=='uncertain'?' – everything is decided or waiting for the scan to finish':''}.</p>`;return}
+  $('#main').innerHTML=intro()+items.map(card).join('')+(items.length<total?`<p><button class="btn" id="more">Show more (${total-items.length} left)</button></p>`:'');
+  bind();
+}
+function bind(){
+  document.querySelectorAll('.card').forEach(c=>{
+    const i=+c.dataset.i;
+    c.onclick=()=>setActive(i,false);
+    c.querySelectorAll('.acts button[data-a]').forEach(b=>b.onclick=e=>{e.stopPropagation();act(i,b.dataset.a)});
+    const f=c.querySelector('[data-files]'); if(f) f.onclick=e=>{e.stopPropagation();files(i)};
+    const gr=c.querySelector('[data-gorep]'); if(gr) gr.onclick=e=>{e.preventDefault();e.stopPropagation();load('repeats')};
+    const v=c.querySelector('video');
+    if(v){const segs=JSON.parse(v.dataset.segs); let si=0; const nm=c.querySelector('.segname');
+      const go=i=>{si=i%segs.length; const [k,a]=segs[si]; nm.textContent=`(${si+1}/${segs.length}: ${segs[si][3]} @ ${T(a)})`;
+        if(v.dataset.cur!==k){v.dataset.cur=k;v.src=`/video?key=${k}#t=${a}`}else v.currentTime=a; v.play().catch(()=>{})};
+      v.onmouseenter=()=>{if(!v.dataset.cur)go(0);else v.play().catch(()=>{})};
+      v.onmouseleave=()=>v.pause();
+      v.onclick=e=>{e.stopPropagation(); if(!v.dataset.cur)go(0); else if(v.paused)v.play().catch(()=>{}); else v.pause()};
+      v.setAttribute('playsinline','');
+      v.ontimeupdate=()=>{const [,a,b]=segs[si]; if(v.currentTime>b)go(si+1); else if(v.currentTime<a-1)v.currentTime=a};
+      v.onerror=()=>{v.outerHTML='<div class="mute small">Your browser can\'t play this video format – use “full video” → Open in player.</div>'}}
+  });
+  document.querySelectorAll('[data-play]').forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();play(a.dataset.play,a.dataset.title)});
+  const m=$('#more'); if(m) m.onclick=()=>{offset+=20;load(mode,true)};
+}
+function setActive(i,scroll=true){active=Math.max(0,Math.min(items.length-1,i));document.querySelectorAll('.card').forEach(c=>c.classList.toggle('active',+c.dataset.i==active));
+  if(scroll){const c=$('#c'+active);c&&c.scrollIntoView({block:'start',behavior:'smooth'});window.scrollBy(0,-70)}}
+async function act(i,a){
+  const g=items[i]; const c=$('#c'+i);
+  if(a=='delete'&&g.size>20e9&&!confirm(`Mark ${GB(g.size)} (${g.n} files) in “${g.title}” for deletion?\n(Nothing is deleted now – this is recorded for the final approval.)`))return;
+  const r=await api('/api/decide',{id:g.id,action:a}); S=r.summary; head();
+  if(mode=='uncertain'&&a!='undo'){c.classList.add('gone');setTimeout(()=>{items.splice(i,1);total--;render();setActive(i,false);},220)}
+  else{items[i]=r.card;render();setActive(i,false)}
+}
+async function files(i){
+  const g=items[i], c=$('#c'+i); let box=c.querySelector('.files'); if(box){box.remove();return}
+  box=document.createElement('div');box.className='files';box.innerHTML='<span class="mute">loading…</span>';c.appendChild(box);
+  const fs=await api('/api/group?id='+encodeURIComponent(g.id));
+  box.innerHTML=`<table><tr><th></th><th>File</th><th class="r">Size</th><th>What the scan found</th><th>Timeline</th><th></th></tr>`+fs.map(f=>{
+    const cl=f.clip; const v=(cl?`${cl.verdict=='trim'?'✂️ ':cl.verdict=='junk'?'🗑️ ':'✓ '}${esc(cl.why)}${cl.good&&cl.good.length?`<div class="mute">${cl.good.length} stand-out part${cl.good.length>1?'s':''}: ${cl.good.slice(0,8).map(x=>T(x[0])).join(', ')}${cl.good.length>8?'…':''}</div>`:''}`:esc(f.why||''))
+      +(f.in_repeats?`<div class="mute">🔁 in Repeats${f.repeat?` – you chose ${f.action} there`:''}</div>`:'');
+    return `<tr><td>${f.thumb?`<img loading="lazy" src="${f.thumb}">`:''}</td><td style="word-break:break-all">${esc(f.name)}<div class="small mute">${f.kind}${f.dur?' · '+T(f.dur):''}${f.faces?' · '+f.faces+' faces':''}</div></td>
+     <td class="r">${GB(f.size)}</td><td class="small">${v}</td>
+     <td>${cl?`<canvas class="tl" data-key="${f.key}" data-dur="${f.dur||0}" width="220" height="22"></canvas>`:''}</td>
+     <td style="white-space:nowrap">${f.kind=='video'?`<button class="btn" data-play="${f.key}" data-title="${esc(f.path)}">▶</button> `:''}
+      <select data-path="${esc(f.path)}"><option value="">group choice</option><option value="keep"${f.action=='keep'?' selected':''}>keep</option><option value="delete"${f.action=='delete'?' selected':''}>delete</option></select></td></tr>`}).join('')+'</table>';
+  box.querySelectorAll('canvas.tl').forEach(cv=>drawTL(cv,cv.dataset.key,+cv.dataset.dur));
+  box.querySelectorAll('[data-play]').forEach(b=>b.onclick=e=>{e.stopPropagation();play(b.dataset.play,b.dataset.title)});
+  box.querySelectorAll('select').forEach(s=>{s.onclick=e=>e.stopPropagation();s.onchange=()=>api('/api/decide_file',{id:g.id,path:s.dataset.path,action:s.value||'undo'})});
+}
+const TL={};
+async function drawTL(cv,key,dur,cur){
+  const d=TL[key]||(TL[key]=await api('/api/timeline?key='+key)); const x=cv.getContext('2d'),W=cv.width,H=cv.height; x.clearRect(0,0,W,H);
+  if(!d.length||!dur)return;
+  for(let i=0;i<d.length;i++){const [t,s,dead]=d[i],t2=i+1<d.length?d[i+1][0]:dur;
+    x.fillStyle=dead?'#c62828':`hsl(${120*Math.min(1,s/0.6)},60%,${35+15*(1-Math.min(1,s/0.6))}%)`;
+    x.fillRect(t/dur*W,dead?0:H*(1-Math.max(.15,Math.min(1,s/0.6))),Math.max(1,(t2-t)/dur*W),dead?H:H)}
+  if(cur!=null){x.fillStyle='#fff';x.fillRect(cur/dur*W-1,0,2,H)}
+}
+let mkey=null,mdur=0;
+async function play(key,title){
+  mkey=key; $('#mtitle').textContent=title; const v=$('#mvid'); v.src='/video?key='+key; $('#modal').classList.add('on');
+  const tl=TL[key]||(TL[key]=await api('/api/timeline?key='+key));
+  v.onloadedmetadata=()=>{mdur=v.duration;drawTL($('#mtl'),key,mdur)};
+  v.ontimeupdate=()=>{drawTL($('#mtl'),key,mdur,v.currentTime);
+    if($('#mskip').checked&&tl.length){const i=tl.findIndex((s,j)=>s[0]<=v.currentTime&&(j+1==tl.length||tl[j+1][0]>v.currentTime));
+      if(i>=0&&tl[i][2]){let j=i;while(j<tl.length&&tl[j][2])j++;v.currentTime=j<tl.length?tl[j][0]:mdur}}};
+  v.onerror=()=>{$('#mtitle').textContent=title+' — this browser can\'t play the format; use “Open in player”.'};
+  v.play().catch(()=>{});
+}
+$('#mtl').onclick=e=>{const r=e.target.getBoundingClientRect();$('#mvid').currentTime=(e.clientX-r.left)/r.width*mdur};
+$('#mclose').onclick=()=>{$('#mvid').pause();$('#modal').classList.remove('on')};
+$('#mopen').onclick=()=>api('/open?key='+mkey);
+function bulk(){
+  $('#main').innerHTML=`<div class="note">These don't need a file-by-file look: exact copies already in your archive (checksum match), duplicate copies in your sources (one copy is kept), and junk such as caches, installers and render files. Approving records your OK; nothing is moved or removed until you run the final step yourself.</div><div class="bulk">`+
+   S.bulk.map(b=>`<div class="card"><div class="title">${b.title}</div><div class="big">${GB(b.size)}</div><div class="mute">${b.n.toLocaleString()} files</div>
+     <table>${b.reasons.map(r=>`<tr><td class="small">${esc(r[0])}</td><td class="r small">${GB(r[2])}</td></tr>`).join('')}</table>
+     <p><button class="btn" data-sample="${b.bucket}">Show biggest 200</button> ${b.approved?`<b style="color:var(--keep)">✓ approved</b> <button class="btn" data-bulk="${b.bucket}" data-v="0">Undo</button>`:`<button class="btn pri" data-bulk="${b.bucket}" data-v="1">Approve removing these</button>`}</p>
+     <div id="s-${b.bucket}"></div></div>`).join('')+'</div>';
+  document.querySelectorAll('[data-bulk]').forEach(b=>b.onclick=async()=>{S=await api('/api/bulk',{bucket:b.dataset.bulk,approve:b.dataset.v=='1'});head();bulk()});
+  document.querySelectorAll('[data-sample]').forEach(b=>b.onclick=async()=>{const rows=await api('/api/bulkfiles?bucket='+b.dataset.sample);
+    $('#s-'+b.dataset.sample).innerHTML=`<div style="max-height:400px;overflow:auto"><table>${rows.map(r=>`<tr><td class="small" style="word-break:break-all">${esc(r[0])}${r[3]?`<div class="mute">copy: ${esc(r[3])}</div>`:''}</td><td class="r small">${GB(r[1])}</td></tr>`).join('')}</table></div>`});
+}
+// ---------------------------------------------------------------- days: a short reel to remember each day by
+let D=[], Dtotal=0, Doff=0;
+async function days(more){
+  if(!more){Doff=0;D=[]}
+  const q=await api(`/api/days?offset=${Doff}&limit=6`); Dtotal=q.total; D=D.concat(q.items); items=[];
+  $('#main').innerHTML=`<div class="note"><b>Days to remember.</b> For each day you filmed, a short reel of the stand-out moments from across that day's videos –
+    people favoured, no two shots that look alike, in the order they happened. Biggest days first. This is just for watching; it changes nothing.
+    Good videos are still kept whole, so every part stays available for editing.</div>`+
+   D.map((x,i)=>`<div class="card" style="display:block" id="d${i}">
+    <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><div><div class="title">${x.day}</div>
+     <div class="small mute">${x.n} videos · ${T(x.dur)} of footage · ${GB(x.size)} · ${x.nfolders} folder${x.nfolders>1?'s':''}: ${x.folders.map(f=>esc(f[0].split('\\').slice(-2).join('\\'))).join(', ')}${x.nfolders>4?'…':''}</div></div>
+     ${x.people.length?`<div class="ppl">${x.people.map(p=>`<img src="${p}">`).join('')}</div>`:''}</div>
+    ${x.reel.length?`<div class="reel"><video muted playsinline preload="none" data-i="${i}"></video>
+      <div class="small mute"><button class="btn" data-reel="${i}">▶ Play the day (${x.reel.length} moments, ~${T(x.reel.reduce((a,s)=>a+s.b-s.a,0))})</button> <span class="rnow"></span></div>
+      <div class="strip">${x.reel.map((s,j)=>`<div class="sh" data-j="${j}" title="${esc(s.name)} @ ${T(s.a)}" style="${s.sprite?`background-image:url('${s.sprite}');background-position:-${s.tile*s.tw}px 0;width:${s.tw}px`:''}"><span>${T(s.a)}</span></div>`).join('')}</div></div>`
+     :`<p class="mute small">${x.scanned?'No stand-out moments found (mostly dead footage).':'Not scanned for highlights yet – it will appear when the overnight scan reaches these videos.'}</p>`}
+   </div>`).join('')+(D.length<Dtotal?`<p><button class="btn" id="more">Show more days (${Dtotal-D.length} left)</button></p>`:'');
+  const mo=$('#more'); if(mo) mo.onclick=()=>{Doff+=6;days(true)};
+  D.forEach((x,i)=>{const c=$('#d'+i), v=c.querySelector('video'); if(!v)return; let si=-1;
+    const go=j=>{if(j>=x.reel.length){v.pause();si=-1;return} si=j; const s=x.reel[j];
+      c.querySelectorAll('.sh').forEach((e,k)=>e.classList.toggle('on',k==j));
+      c.querySelector('.rnow').textContent=`${j+1}/${x.reel.length} · ${s.name} @ ${T(s.a)}`;
+      if(v.dataset.cur!==s.key){v.dataset.cur=s.key;v.src=`/video?key=${s.key}#t=${s.a}`}else v.currentTime=s.a; v.style.display='block'; v.play().catch(()=>{})};
+    v.ontimeupdate=()=>{if(si>=0&&v.currentTime>x.reel[si].b)go(si+1)};
+    v.onerror=()=>{if(si>=0)go(si+1)};
+    c.querySelector('[data-reel]').onclick=()=>go(0);
+    c.querySelectorAll('.sh').forEach(e=>e.onclick=()=>go(+e.dataset.j));
+  });
+}
+// ---------------------------------------------------------------- repeats: lots of the same thing -> keep the best one
+let R=[], Rtotal=0, Roff=0, Rmode='todo';
+async function repeats(more){
+  if(!more){Roff=0;R=[]}
+  const q=await api(`/api/repeats?mode=${Rmode}&offset=${Roff}&limit=10`); Rtotal=q.total; R=R.concat(q.items); items=R; rrender();
+}
+function rcard(r,i){
+  const nk=r.members.filter(m=>m.keep).length, free=r.members.reduce((a,m)=>a+(m.keep?0:m.size)+m.copies_size,0);
+  const done=r.action?`<div class="done" style="color:${COLOR[r.action]||'var(--acc)'}">✓ ${r.action=='skip'?'Later':r.action=='keepall'?'Kept all (not really repeats)':'Done'}</div>`:'';
+  return `<div class="card rep${i==active?' active':''}" data-i="${i}" id="c${i}" style="display:block">
+   <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><div class="title">${r.n>1?`${r.n} recordings of the same thing`:'The same video saved more than once'}${r.ncopies?` <span class="mute small">(+${r.ncopies} extra cop${r.ncopies>1?'ies':'y'} – compressed/preview versions, always dropped)</span>`:''}</div>
+    <div class="small mute">${r.days?(r.days[0]==r.days[1]?r.days[0]:r.days[0]+' → '+r.days[1]):''} · ${r.folders>1?r.folders+' folders':esc(r.members[0].folder)} · ${GB(r.size)}</div></div>${done}</div>
+   <div class="tiles">${r.members.map((m,j)=>`<div class="tile${m.keep?' on':''}" data-j="${j}">
+     <div class="th">${m.thumbs.map(t=>`<img loading="lazy" src="${t}">`).join('')||'<div class="mute small">no preview</div>'}</div>
+     <div class="small"><b>${j<9?`<kbd>${j+1}</kbd> `:''}${m.keep?'<span style="color:var(--keep)">KEEP</span>':'<span style="color:var(--del)">delete</span>'}</b> ${m.suggested?'<span class="chip">suggested</span>':''}</div>
+     <div class="small" style="word-break:break-all">${esc(m.name)}</div>
+     ${m.copies.length?`<div class="small mute" style="word-break:break-all" title="${esc(m.copies.map(c=>c.path).join('\n'))}">+ ${m.copies.length} extra cop${m.copies.length>1?'ies':'y'} dropped (${GB(m.copies_size)}): ${esc(m.copies[0].path.split('\\').slice(-2).join('\\'))}${m.copies.length>1?'…':''}</div>`:''}
+     <div class="small mute">${GB(m.size)} · ${T(m.dur)}${m.res?' · '+m.res:''}${m.day?' · '+m.day:''}${m.faces?' · '+m.faces+' faces':''}${m.score!=null?' · score '+m.score.toFixed(2):''}${m.good!=null?' · '+m.good+' stand-out parts':''}${m.verdict=='junk'?' · 🗑️ looks like nothing':''}</div>
+     ${m.people.length?`<div class="ppl">${m.people.map(p=>`<img src="${p}">`).join('')}</div>`:''}
+     <div class="small mute" style="word-break:break-all">${esc(m.folder)}</div>
+     <button class="btn" data-play="${m.key}" data-title="${esc(m.path)}">▶ watch</button></div>`).join('')}</div>
+   <div class="acts">
+    <button class="u" data-r="apply">Keep ${nk}, delete ${r.n-nk} <small>Enter · frees ${GB(free)}</small></button>
+    <button class="k" data-r="keepall">Not repeats – keep everything <small>K</small></button>
+    <button class="s" data-r="skip">Later <small>S</small></button>
+    ${r.action?`<button class="btn" data-r="undo">Undo</button>`:''}
+   </div></div>`;
+}
+function rrender(){
+  const intro=`<div class="note"><b>Repeats – start here, it frees the most space for the least effort.</b> Each card is a set of videos that show the same thing:
+   several takes of one shot, the same view filmed again, plus compressed or preview copies of a recording (those are always dropped – the original stays).
+   The best recording <b>of each day</b> is pre-selected, so separate events aren't lost (original over copy, then resolution, then how good the footage is). Click a video (or press its number) to keep or drop it, then <kbd>Enter</kbd>.
+   If they're actually different moments you care about, press <kbd>K</kbd> to keep them all.
+   <div class="small mute" style="margin-top:4px">${S.repeats.todo} sets left · up to ${GB(S.repeats.todo_save)} to free ·
+   <a href="#" id="rmode">${Rmode=='todo'?'show the ones you did':'back to the ones left'}</a></div></div>`;
+  $('#main').innerHTML=intro+(R.length?R.map(rcard).join(''):'<p class="mute">Nothing here.</p>')+(R.length<Rtotal?`<p><button class="btn" id="more">Show more (${Rtotal-R.length} left)</button></p>`:'');
+  $('#rmode').onclick=e=>{e.preventDefault();Rmode=Rmode=='todo'?'decided':'todo';active=0;repeats()};
+  const mo=$('#more'); if(mo) mo.onclick=()=>{Roff+=10;repeats(true)};
+  document.querySelectorAll('.card.rep').forEach(c=>{const i=+c.dataset.i;
+    c.onclick=()=>setActive(i,false);
+    c.querySelectorAll('.tile').forEach(t=>t.onclick=e=>{e.stopPropagation();setActive(i,false);toggle(i,+t.dataset.j)});
+    c.querySelectorAll('[data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();ract(i,b.dataset.r)});
+    c.querySelectorAll('[data-play]').forEach(b=>b.onclick=e=>{e.stopPropagation();play(b.dataset.play,b.dataset.title)});
+  });
+}
+function toggle(i,j){const m=R[i].members[j]; if(!m)return; m.keep=!m.keep; rrender(); setActive(i,false)}
+async function ract(i,a){
+  const r=R[i];
+  if(a=='apply'&&!r.members.some(m=>m.keep)&&!confirm('Delete every video in this set (none kept)?'))return;
+  const res=await api('/api/repeat',{id:r.id,action:a,keep:r.members.filter(m=>m.keep).map(m=>m.key)}); S=res.summary; head();
+  if(Rmode=='todo'&&a!='undo'){const c=$('#c'+i);c.classList.add('gone');setTimeout(()=>{R.splice(i,1);Rtotal--;items=R;rrender();setActive(i,false)},220)}
+  else{R[i]=res.card;rrender();setActive(i,false)}
+}
+function repKey(e,k){
+  if(!R.length)return;
+  if(/^[1-9]$/.test(e.key)){e.preventDefault();toggle(active,+e.key-1)}
+  else if(e.key=='Enter'){e.preventDefault();ract(active,'apply')}
+  else if(k=='k'){e.preventDefault();ract(active,'keepall')}
+  else if(k=='s'){e.preventDefault();ract(active,'skip')}
+  else if(e.key=='ArrowDown'||k=='j'){e.preventDefault();setActive(active+1)}else if(e.key=='ArrowUp'){e.preventDefault();setActive(active-1)}
+}
+async function sure(){
+  const a=S.auto;
+  $('#main').innerHTML=`<div class="note">${S.model_ready?`Based on your ${S.n_labels} choices, the model is confident about these groups. Spot-check a random sample first; if it gets them right, accept the rest in one go. You can still undo any group afterwards.`:
+   `The model needs about 20 of your choices (with both keeps and deletes) before it suggests anything in bulk. You've made ${S.n_labels}. Keep going in “To review”.`}</div>
+   <div class="bulk"><div class="card"><div class="title">Confident: keep</div><div class="big">${GB(a.keep[1])}</div><div class="mute">${a.keep[0]} groups</div>
+     <p><button class="btn" data-q="auto-keep">Look through them</button> ${S.model_ready&&a.keep[0]?`<button class="btn pri" data-acc="keep">Accept all as keep</button>`:''}</p></div>
+   <div class="card"><div class="title">Confident: delete</div><div class="big">${GB(a.delete[1])}</div><div class="mute">${a.delete[0]} groups</div>
+     <p><button class="btn" data-q="auto-delete">Look through them</button> ${S.model_ready&&a.delete[0]?`<button class="btn pri" style="background:var(--del)" data-acc="delete">Accept all as delete</button>`:''}</p></div>
+   <div class="card"><div class="title">Spot-check</div><p class="mute">10 random groups from both piles. If you'd decide them the same way, the bulk accept is safe.</p><button class="btn" data-q="sample-auto">Show a random sample</button></div></div><div id="list"></div>`;
+  document.querySelectorAll('[data-q]').forEach(b=>b.onclick=async()=>{const q=await api(`/api/queue?mode=${b.dataset.q}&limit=${b.dataset.q=='sample-auto'?10:30}`);items=q.items;total=items.length;
+    $('#list').innerHTML=items.map(card).join('');bind()});
+  document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=async()=>{const s=b.dataset.acc, n=a[s][0];
+    if(!confirm(`Accept the model's “${s}” for ${n} groups (${GB(a[s][1])})?${s=='delete'?'\nNothing is deleted now; this is recorded for the final approval.':''}`))return;
+    const r=await api('/api/accept_auto',{side:s});S=r.summary;head();sure()});
+}
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>load(b.dataset.m));
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName=='SELECT'||e.target.tagName=='INPUT')return;
+  if(e.key=='Escape'){$('#mclose').click();return}
+  if($('#modal').classList.contains('on')||!items.length||mode=='bulk')return;
+  const k=e.key.toLowerCase();
+  if(mode=='repeats') return repKey(e,k);
+  const m={k:'keep',t:'trim',d:'delete',s:'skip'}[k];
+  if(m){const c=$('#c'+active);if(c&&c.querySelector(`button[data-a="${m}"]`)){e.preventDefault();act(active,m)}}
+  else if(k=='f'){files(active)}else if(e.key=='ArrowDown'||k=='j'){e.preventDefault();setActive(active+1)}else if(e.key=='ArrowUp'||k=='u'&&false){e.preventDefault();setActive(active-1)}
+});
+load('repeats');
+</script></body></html>

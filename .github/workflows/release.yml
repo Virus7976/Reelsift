@@ -1,0 +1,135 @@
+name: Release
+
+# Push a tag like v1.0.1 and GitHub tests everything, builds the phone app and the Python package,
+# and publishes a release. Or start it by hand from the Actions tab with the tag name.
+# The description comes from docs/releases/<tag>.md. No personal token is used.
+# The release carries: the APK, the wheel + source package (pip install them directly), and the
+# crash map (mapping.txt) that turns an app crash report back into real names. Every file is
+# attested, so anyone can check it was built here from this repo (gh attestation verify).
+# A failed step opens a public issue with its error lines, because the run's logs need a login to read.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build, like v1.0.1'
+        required: true
+
+permissions:
+  contents: write
+  issues: write
+  id-token: write
+  attestations: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Check the description and versions
+        run: |
+          V="${TAG#v}"
+          test -s "docs/releases/${TAG}.md" || { echo "Missing docs/releases/${TAG}.md"; exit 1; }
+          grep -q "^version = \"${V}\"" pyproject.toml || { echo "pyproject.toml version does not match the tag"; exit 1; }
+          grep -q "__version__ = \"${V}\"" reelsift/__init__.py || { echo "reelsift/__init__.py version does not match the tag"; exit 1; }
+          grep -q "versionName = \"${V}\"" android/app/build.gradle.kts || { echo "versionName does not match the tag"; exit 1; }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python tests
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          python -m pip install -q -e ".[dev]"
+          python -m pytest -q 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: Python package
+        run: |
+          set -o pipefail
+          python -m build 2>&1 | tail -3 | tee -a "$RUNNER_TEMP/build.log"
+          ls dist
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android SDK pieces
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+
+      - name: Release key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Using your release key."
+          else
+            echo "::error::No release key secret (ANDROID_KEYSTORE_B64). Stopped: a test-key APK will not install over the app on phones. Run scripts/make-signing-key.ps1 once."
+            exit 1
+          fi
+
+      - name: Android tests
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew :app:testDebugUnitTest --console=plain --no-daemon 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: Build the phone app
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease --console=plain --no-daemon 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: Gather the files
+        run: |
+          mkdir out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/Reelsift-${TAG}.apk"
+          gzip -9 -c android/app/build/outputs/mapping/release/mapping.txt > "out/Reelsift-${TAG}-mapping.txt.gz"
+          cp dist/* out/
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Attest the build
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'out/*'
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" out/* \
+            --title "Reelsift ${TAG#v}" \
+            --notes-file "docs/releases/${TAG}.md"
+
+      - name: Tell why it failed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          {
+            echo "The release of ${TAG} failed in run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
+            echo
+            echo "Error lines:"
+            echo '```'
+            if [ -s "$log" ]; then grep -nE "^e: |error:|Error|FAILED|What went wrong|Exception|AssertionError|> Task .*FAILED" "$log" | head -60; echo "..."; tail -40 "$log"; else echo "The failure came before the build: the description or version check, or the setup."; fi
+            echo '```'
+          } > "$RUNNER_TEMP/issue.md"
+          gh issue create --title "Release ${TAG} failed" --body-file "$RUNNER_TEMP/issue.md" || true

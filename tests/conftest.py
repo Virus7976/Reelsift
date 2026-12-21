@@ -1,0 +1,37 @@
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from reelsift import config
+from reelsift.util import find_tool
+
+
+@pytest.fixture
+def lib(tmp_path):
+    """A small library: sources with a duplicate, junk and a file already in the archive."""
+    src = tmp_path / "src"; arc = tmp_path / "archive"; work = tmp_path / "work"
+    (src / "Trip").mkdir(parents=True); (src / "Copies").mkdir(); (src / "cache").mkdir(); arc.mkdir()
+    big = os.urandom(200_000)
+    (src / "Trip" / "clip.mp4").write_bytes(big)
+    (src / "Copies" / "clip copy.mp4").write_bytes(big)             # exact duplicate
+    (src / "Trip" / "notes.txt").write_bytes(os.urandom(70_000))
+    (src / "cache" / "thing.bin").write_bytes(os.urandom(70_000))   # junk: app cache
+    (src / "Trip" / "setup.exe").write_bytes(os.urandom(70_000))    # junk: installer
+    safe = os.urandom(150_000)
+    (src / "Trip" / "already.jpg").write_bytes(safe); (arc / "already.jpg").write_bytes(safe)
+    config.set_for_tests({"library": {"sources": [str(src)], "archive": [str(arc)], "workdir": str(work)},
+                          "compress": {"output": str(tmp_path / "out"), "video_codec": "libx264", "preset": "ultrafast",
+                                       "pause_for_games": False, "keep_awake": False}})
+    return tmp_path
+
+
+def make_video(path, seconds=3):
+    ff = find_tool("ffmpeg")
+    subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size=640x360:rate=25:duration={seconds}",
+                    "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-c:a", "aac", "-shortest", str(path)], check=True)
+
+
+needs_ffmpeg = pytest.mark.skipif(not (find_tool("ffmpeg") and find_tool("ffprobe")), reason="ffmpeg not installed")

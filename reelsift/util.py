@@ -1,0 +1,138 @@
+"""Small shared helpers: where things live, logging, and the few places the operating system matters."""
+from __future__ import annotations
+
+import datetime
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+from .config import cfg
+
+WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
+NO_WINDOW = 0x08000000 if WINDOWS else 0
+
+
+def workdir() -> str:
+    d = cfg()["library"]["workdir"]
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def wpath(*parts: str) -> str:
+    return os.path.join(workdir(), *parts)
+
+
+def catalog_db() -> str: return wpath("catalog.db")
+def review_db() -> str: return wpath("review.db")
+def compress_db() -> str: return wpath("compress.db")
+def thumbs_dir() -> str: return wpath("thumbs")
+def models_dir() -> str: return wpath("models")
+
+
+def log(*msg, file: str = "reelsift.log") -> None:
+    line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  " + " ".join(str(m) for m in msg)
+    print(line, flush=True)
+    try:
+        with open(wpath(file), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def norm(p: str) -> str:
+    """Lower-case path with forward slashes: what every rule and pattern is matched against."""
+    return p.replace("\\", "/").lower()
+
+
+def now() -> str:
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def human(n: float) -> str:
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1000 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB") else f"{n:.1f} {u}"
+        n /= 1000
+    return str(n)
+
+
+def fmt_time(s: float | None) -> str:
+    s = int(round(s or 0))
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+DATE_RX = re.compile(r"(19|20)\d\d-\d\d-\d\d")
+
+
+def day_of(created, mtime) -> str:
+    """Capture day: the date the camera wrote into the file, else the file's modified date."""
+    s = str(created or "").replace(":", "-")[:10]
+    if DATE_RX.match(s) and not s.startswith("1970"):
+        return s
+    try:
+        return datetime.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d") if mtime else ""
+    except (OSError, ValueError, OverflowError):
+        return ""
+
+
+def find_tool(name: str) -> str | None:
+    """ffmpeg / ffprobe: $REELSIFT_FFMPEG_DIR, then PATH, then the usual install places."""
+    exe = name + (".exe" if WINDOWS else "")
+    d = os.environ.get("REELSIFT_FFMPEG_DIR")
+    if d and os.path.isfile(os.path.join(d, exe)):
+        return os.path.join(d, exe)
+    hit = shutil.which(name)
+    if hit:
+        return hit
+    if WINDOWS:
+        import glob
+        hits = sorted(glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages",
+                                             "*FFmpeg*", "*", "bin", exe)))
+        if hits:
+            return hits[-1]
+    for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"):
+        if os.path.isfile(os.path.join(d, name)):
+            return os.path.join(d, name)
+    return None
+
+
+def open_file(path: str) -> None:
+    if WINDOWS:
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif MAC:
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+_awake = None
+
+
+def keep_awake(on: bool = True) -> None:
+    """Stop the computer idle-sleeping while a long job runs (like a video player does)."""
+    global _awake
+    try:
+        if WINDOWS:
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0))
+        elif MAC and on and _awake is None:
+            _awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+        elif MAC and not on and _awake is not None:
+            _awake.terminate(); _awake = None
+    except Exception:
+        pass
+
+
+def lan_ip() -> str:
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.0.1", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return socket.gethostbyname(socket.gethostname())
+    finally:
+        s.close()

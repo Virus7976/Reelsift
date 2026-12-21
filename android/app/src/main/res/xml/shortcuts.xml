@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_swap"
+        android:shortcutId="change_computer"
+        android:shortcutShortLabel="@string/change_computer">
+        <intent
+            android:action="app.reelsift.CHANGE_COMPUTER"
+            android:targetClass="app.reelsift.MainActivity"
+            android:targetPackage="app.reelsift" />
+    </shortcut>
+</shortcuts>

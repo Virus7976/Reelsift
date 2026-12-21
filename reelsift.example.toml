@@ -1,0 +1,88 @@
+# Reelsift: every setting, with its default value.
+# Copy what you want to change into your own reelsift.toml (`reelsift init` makes one). Anything you leave out keeps
+# the default shown here. Paths may use ~ for your home folder. On Windows write paths with forward slashes
+# ("D:/Videos") or in single quotes ('D:\Videos').
+
+[library]
+sources = []                       # folders to sort; only ever read
+archive = []                       # where good copies already live (NAS, backup drive); only ever read
+workdir = "~/.reelsift"            # index, thumbnails, previews, your choices, logs
+
+[scan]
+skip_dirs = ["$recycle.bin", "system volume information", "@recently-snapshot", "@recycle", ".@__thumb", "@eadir",
+             ".streams", ".trash", ".trashes", ".spotlight-v100", ".fseventsd", "lost+found", "node_modules",
+             "__pycache__", ".git"]
+min_dup_size_kb = 64               # smaller files are not worth de-duplicating
+hash_workers = 4                   # parallel readers: more for SSDs, fewer for a single spinning disk
+
+[rules]
+# Regular expressions on the lower-case path, written with forward slashes. Yours run before the built-in ones.
+# Add as many as you like:
+#   [[rules.keep]]   pattern = "/clients/"              reason = "Client work"
+#   [[rules.junk]]   pattern = "/screen recordings/"    reason = "Old screen recordings"
+#   [[rules.decide]] pattern = "\\.(braw|r3d)$"         reason = "Camera raw"
+junk = []
+decide = []
+keep = []
+use_builtin = true                 # false: only your own rules
+# Which of several identical copies is kept: every prefer word in its path adds a point, every avoid word takes one.
+prefer_words = ["/projects/", "/edits/", "/final"]
+avoid_words = ["/temp", "/tmp", "copy", "(1)", "(2)", "backup", "/downloads", "compressed", "new folder", "/test"]
+
+[ai]
+enabled = true                     # false: checksums and rules only (tiny, fast, no models)
+device = "auto"                    # auto | cpu | cuda | directml | coreml
+faces = true                       # find faces and group people (buffalo_l: non-commercial licence)
+decode_threads = 6                 # videos decoded in parallel
+model_url = "https://huggingface.co/immich-app"
+# What a moment worth keeping looks like, and what "nothing" looks like. Plain English; edit freely.
+good_scenes = ["people smiling and having fun", "friends laughing together", "a group of people at a party",
+               "a beautiful scenic landscape", "an aerial drone view of scenery", "a sunset over the water",
+               "an exciting action sports moment", "a person doing a jump or a trick", "kids playing",
+               "a dog playing", "a family gathering", "a person talking to the camera",
+               "people at the beach", "a city skyline", "a concert or a live show"]
+dead_scenes = ["the inside of a pocket", "a close-up of the ground", "a blurry dark image", "a black screen",
+               "a ceiling", "a carpet or floor up close", "a blurry photo of a car interior", "a wall up close",
+               "a finger covering the camera lens", "a blurry out of focus image"]
+
+[repeats]
+same_look = 0.95                   # always a repeat at or above this similarity, whatever the date
+similar_look = 0.92                # a repeat at or above this ...
+similar_days = 3                   # ... if filmed within this many days
+copy_frame_match = 0.86            # frame-by-frame match for "the same recording, saved twice"
+copy_length_tolerance = 0.003      # length difference allowed for such a copy (0.3 %)
+
+[trim]
+# A good video is kept whole. A cut is only suggested when a clip is mostly nothing.
+min_dead_run_sec = 30
+min_cut_sec = 60
+min_cut_fraction = 0.30
+
+[review]
+port = 8770
+host = "127.0.0.1"                 # `reelsift review --phone` opens it to your network, behind a key
+learn_after = 20                   # choices before bulk suggestions start
+sure_keep = 0.85
+sure_delete = 0.15
+preview_height = 720
+
+[compress]
+output = "~/Reelsift/Kept"         # where compressed files end up (a NAS share works)
+staging = ""                       # made here first, then copied to output. Empty: <workdir>/outbox
+staging_max_gb = 150               # pause encoding above this until the copier catches up
+name = "{yyyy}/{yyyy}-{mm}/{date}_{stem}"   # also {dd}
+video_codec = "libx265"            # libx265 | libx264 | libsvtav1 | hevc_nvenc | hevc_qsv | hevc_amf | hevc_videotoolbox | ...
+crf = 24                           # quality, lower is better (used as the quality number for hardware encoders too)
+preset = "medium"
+extra_video_args = ["-profile:v", "main", "-x265-params", "log-level=error"]   # the default is only used with libx265
+max_long_side = 1920               # scaled down to fit; never up
+max_short_side = 1080
+audio_codec = "aac"
+audio_bitrate = "128k"
+copy_if_ratio_above = 0.95         # compression barely helped: copy the original instead
+priority = "below_normal"          # below_normal | idle | normal
+pause_for_games = true
+pause_processes = []               # more program names (or path parts) that should pause it
+resume_after_sec = 180
+keep_awake = true
+recheck_minutes = 10

@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000">
+<title>Keep or not</title>
+<style>
+:root{--keep:#34c759;--del:#ff453a;--trim:#64d2ff;--glass:rgba(28,28,30,.55);--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:15px/1.35 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;overflow:hidden}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+#feed{position:fixed;inset:0;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none}
+#feed::-webkit-scrollbar{display:none}
+.card{position:relative;height:100dvh;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;background:#000}
+.bg{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(30px) brightness(.45);transform:scale(1.1)}
+.card video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.55) 0,transparent 18%,transparent 52%,rgba(0,0,0,.85) 100%)}
+/* top */
+#top{position:fixed;top:0;left:0;right:0;z-index:10;padding:calc(env(safe-area-inset-top) + 10px) 16px 8px;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+#tabs{display:flex;gap:22px;pointer-events:auto}
+#tabs button{font-weight:600;font-size:16px;opacity:.6;padding:4px 0;position:relative;text-shadow:0 1px 6px rgba(0,0,0,.6)}
+#tabs button.on{opacity:1}
+#tabs button.on:after{content:"";position:absolute;left:30%;right:30%;bottom:-3px;height:2px;border-radius:2px;background:#fff}
+#stat{font-size:12px;opacity:.9;text-shadow:0 1px 6px rgba(0,0,0,.7);text-align:center;pointer-events:auto;line-height:1.7}
+.pill{margin-top:4px;padding:4px 11px;border-radius:99px;background:rgba(52,199,89,.22);border:1px solid rgba(52,199,89,.5);font-size:12px;font-weight:600}
+.bars{position:absolute;top:calc(env(safe-area-inset-top) + 126px);left:12px;right:12px;display:flex;gap:3px;z-index:3}
+.bars i{flex:1;height:2.5px;border-radius:2px;background:rgba(255,255,255,.28);overflow:hidden}
+.bars i b{display:block;height:100%;width:0;background:#fff}
+/* right rail */
+.rail{position:absolute;right:10px;bottom:calc(env(safe-area-inset-bottom) + 150px);display:flex;flex-direction:column;gap:18px;align-items:center;z-index:3}
+.rb{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11.5px;font-weight:600;text-shadow:0 1px 4px rgba(0,0,0,.8)}
+.rb .ic{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:var(--glass);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);transition:transform .12s,background .2s}
+.rb:active .ic{transform:scale(.9)}
+.rb.keep .ic{background:rgba(52,199,89,.9);border-color:transparent}
+.rb.del .ic{background:rgba(255,69,58,.9);border-color:transparent}
+.rb svg{width:26px;height:26px}
+/* bottom info */
+.info{position:absolute;left:16px;right:84px;bottom:calc(env(safe-area-inset-bottom) + 22px);z-index:3;text-shadow:0 1px 6px rgba(0,0,0,.7)}
+.kicker{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;opacity:.75}
+.title{font-size:20px;font-weight:700;margin:3px 0 4px;line-height:1.2;word-break:break-word}
+.sub{font-size:13.5px;opacity:.85}
+.hint{display:inline-flex;align-items:center;gap:6px;margin-top:9px;padding:5px 10px;border-radius:99px;background:var(--glass);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-size:12.5px;font-weight:600;border:1px solid var(--line)}
+.hint .dot{width:8px;height:8px;border-radius:50%}
+.ppl{display:flex;margin-top:9px}.ppl img{width:30px;height:30px;border-radius:50%;object-fit:cover;border:2px solid #000;margin-right:-8px}
+.now{font-size:12px;opacity:.7;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* repeats strip */
+.rep .info{right:16px;bottom:calc(env(safe-area-inset-bottom) + 92px)}
+.strip{display:flex;gap:8px;overflow-x:auto;margin:12px -16px 0;padding:2px 16px 4px;scrollbar-width:none;scroll-snap-type:x proximity}
+.strip::-webkit-scrollbar{display:none}
+.tile{flex:0 0 auto;width:96px;scroll-snap-align:start;position:relative;text-align:left}
+.tile .im{width:96px;height:64px;border-radius:10px;background:#222 center/cover;border:2px solid transparent;transition:border-color .15s,opacity .15s}
+.tile.hero .im{border-color:#fff}
+.tile.off .im{opacity:.38}
+.tile .ck{position:absolute;top:5px;right:5px;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:rgba(0,0,0,.5);border:1.5px solid rgba(255,255,255,.8)}
+.tile.on .ck{background:var(--keep);border-color:var(--keep)}
+.tile .ck svg{width:14px;height:14px;opacity:0}.tile.on .ck svg{opacity:1}
+.tile .tl{font-size:11px;opacity:.85;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.off .tl{opacity:.45;text-decoration:line-through}
+.cta{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 18px);display:flex;gap:10px;z-index:3}
+.cta button{height:56px;border-radius:16px;font-weight:700;font-size:15.5px;transition:transform .12s}
+.cta button:active{transform:scale(.97)}
+.cta .go{flex:1;background:#fff;color:#000}
+.cta .all{width:56px;background:var(--glass);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);display:grid;place-items:center}
+.cta .all svg{width:24px;height:24px}
+/* misc */
+#toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 114px);transform:translate(-50%,-14px);opacity:0;z-index:20;background:rgba(40,40,42,.92);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);padding:11px 8px 11px 16px;border-radius:14px;display:flex;align-items:center;gap:14px;font-size:14px;transition:.25s;pointer-events:none;white-space:nowrap}
+#toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+#toast button{font-weight:700;color:#ffd60a;padding:4px 10px}
+.snd{position:absolute;top:50%;left:50%;width:72px;height:72px;margin:-36px;border-radius:50%;background:rgba(0,0,0,.5);display:grid;place-items:center;opacity:0;transition:opacity .3s;z-index:2;pointer-events:none}
+.snd.on{opacity:1}.snd svg{width:32px;height:32px}
+.load{position:absolute;top:50%;left:50%;width:34px;height:34px;margin:-17px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;animation:sp .8s linear infinite;z-index:1;display:none}
+.card.wait .load{display:block}
+@keyframes sp{to{transform:rotate(360deg)}}
+.files{position:absolute;left:20px;right:84px;top:22%;z-index:2;display:flex;flex-direction:column;gap:8px}
+.fic{font-size:64px;margin-bottom:10px}
+.frow{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;background:rgba(255,255,255,.07);font-size:13.5px}
+.frow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.frow b{flex:0 0 auto;font-weight:600;opacity:.8}.frow.mute{opacity:.6;background:none}
+.empty{height:100dvh;display:grid;place-items:center;text-align:center;padding:30px;opacity:.8;scroll-snap-align:start}
+.done-badge{position:absolute;top:calc(env(safe-area-inset-top) + 82px);left:16px;z-index:3;padding:5px 11px;border-radius:99px;font-weight:700;font-size:12.5px}
+.first-tip{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.82);display:flex;flex-direction:column;justify-content:center;padding:34px;gap:18px;font-size:16px}
+.first-tip b{font-size:22px}.first-tip .row{display:flex;gap:14px;align-items:center}.first-tip .row span{font-size:26px;width:34px;text-align:center}
+.first-tip button{margin-top:10px;height:54px;border-radius:16px;background:#fff;color:#000;font-weight:700}
+</style></head>
+<body>
+<div id="top"><div id="tabs"><button data-m="rep" class="on">Repeats</button><button data-m="fold">Folders</button><button data-m="days">Memories</button></div><div id="stat"></div></div>
+<div id="feed"></div>
+<div id="toast"><span id="tmsg"></span><button id="tundo">Undo</button></div>
+<script>
+const $=s=>document.querySelector(s), feed=$('#feed');
+const I={
+ heart:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.4 2.4 4.5 6.2 4.5c2.2 0 3.6 1.2 4.6 2.6l1.2 1.6 1.2-1.6c1-1.4 2.4-2.6 4.6-2.6 3.8 0 5.8 3.9 4.2 7.2C19.5 16.4 12 21 12 21z"/></svg>',
+ trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+ cut:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.6 7.6 20 19M8.6 16.4 20 5"/></svg>',
+ later:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
+ check:'<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+ stack:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="7" width="14" height="13" rx="2"/><path d="M7 4h12a2 2 0 0 1 2 2v11"/></svg>',
+ on:'<svg viewBox="0 0 24 24" fill="#fff"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
+ off:'<svg viewBox="0 0 24 24" fill="#fff"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>'};
+const B=n=>{n=n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1000&&i<4){n/=1000;i++}return (i>=3?n.toFixed(n<10?1:0):Math.round(n))+' '+u[i]};
+const T=s=>{s=Math.round(s||0);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(x).padStart(2,'0')}`:`${m}:${String(x).padStart(2,'0')}`};
+const D=d=>{if(!d)return'';const t=new Date(d+'T12:00');return isNaN(t)?d:t.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})};
+const DL=d=>{const t=new Date(d+'T12:00');return isNaN(t)?d:t.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'})};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(u,body){const r=await fetch(u,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(!r.ok)throw new Error(r.status);return r.json()}
+const clipUrl=(k,a,b)=>`/clip?key=${k}&a=${(+a).toFixed(1)}&b=${(+b).toFixed(1)}`;
+let mode='rep', items=[], total=0, loading=false, muted=true, decidedHere=0, active=null;
+
+/* ---------- player: one reel per card, plays only on the card in view ---------- */
+function reel(card){
+  const v=card.querySelector('video'), bars=[...card.querySelectorAll('.bars b')], now=card.querySelector('.now');
+  let segs=card._segs||[], i=0;
+  const set=j=>{segs=card._segs||[]; if(!segs.length)return; i=(j+segs.length)%segs.length; const s=segs[i];
+    bars.forEach((b,n)=>b.style.width=n<i?'100%':'0'); card.classList.add('wait');
+    v.src=clipUrl(s.key,s.a,s.b); v.muted=muted; v.play().catch(()=>{}); if(now&&s.label)now.textContent=s.label;
+    const n=segs[(i+1)%segs.length]; if(n&&segs.length>1)warm(n)};
+  v.onplaying=()=>card.classList.remove('wait');
+  v.ontimeupdate=()=>{const b=bars[i]; if(b&&v.duration)b.style.width=(100*v.currentTime/v.duration)+'%'};
+  v.onended=()=>set(i+1);
+  v.onerror=()=>{card.classList.remove('wait'); if(segs.length>1)setTimeout(()=>set(i+1),400)};
+  card._play=()=>{if(!v.src)set(0);else v.play().catch(()=>{})};
+  card._pause=()=>v.pause();
+  card._restart=()=>{card.querySelector('.bars').innerHTML=(card._segs||[]).map(()=>'<i><b></b></i>').join('');bars.length=0;bars.push(...card.querySelectorAll('.bars b'));set(0)};
+}
+const warmed=new Set();
+function warm(s){const u=clipUrl(s.key,s.a,s.b); if(warmed.has(u))return; warmed.add(u); fetch(u,{headers:{Range:'bytes=0-1'}}).catch(()=>{})}
+function toggleSound(card){muted=!muted; document.querySelectorAll('video').forEach(v=>v.muted=muted);
+  const s=card.querySelector('.snd'); s.innerHTML=muted?I.off:I.on; s.classList.add('on'); setTimeout(()=>s.classList.remove('on'),700)}
+
+const io=new IntersectionObserver(es=>{es.forEach(e=>{const c=e.target;
+  if(e.isIntersecting&&e.intersectionRatio>.6){ if(active&&active!==c)active._pause&&active._pause(); active=c; c._play&&c._play();
+    const idx=+c.dataset.i; for(const j of [idx+1,idx+2]){const n=feed.querySelector(`.card[data-i="${j}"]`); if(n&&n._segs&&n._segs[0])warm(n._segs[0])}
+    if(items.length-idx<4)more(); }
+  else if(!e.isIntersecting)c._pause&&c._pause()})},{threshold:[0,.6,1]});
+
+/* ---------- cards ---------- */
+function shell(i,poster){const c=document.createElement('section'); c.className='card'; c.dataset.i=i;
+  c.innerHTML=`<div class="bg" style="${poster?`background-image:url('${poster}')`:''}"></div><video playsinline muted preload="none" ${poster?`poster="${poster}"`:''}></video><div class="shade"></div><div class="load"></div><div class="snd"></div><div class="bars"></div>`;
+  c.querySelector('video').onclick=()=>toggleSound(c); return c}
+
+function repCard(r,i){
+  const isAuto=r.action==='auto';
+  // you only choose between real takes: copies and empty (black/blurry) takes are dropped for you
+  const all=r.members, m=isAuto?all:(all.filter(x=>!x.junk).length?all.filter(x=>!x.junk):all.slice(0,1));
+  let hero=m.findIndex(x=>x.suggested); if(hero<0)hero=0;
+  const keep=new Set(m.filter(x=>x.keep).map(x=>x.key));
+  const c=shell(i,(m[hero].thumbs||[])[1]||(m[hero].thumbs||[])[0]); c.classList.add('rep');
+  const what=isAuto?(r.ncopies?'Kept the original':'Kept the good take'):`${m.length} different takes`;
+  const gone=[r.ncopies?`${r.ncopies} cop${r.ncopies>1?'ies':'y'}`:'', r.njunk?`${r.njunk} empty take${r.njunk>1?'s':''}`:''].filter(Boolean).join(' + ');
+  const copyNames=all.flatMap(x=>x.copies.map(y=>y.path.split('\\').slice(-2).join('\\')+' ('+B(y.size)+')')).slice(0,3);
+  c.insertAdjacentHTML('beforeend',`
+   <div class="info"><div class="kicker">${isAuto?'Handled automatically':'Pick what stays'}</div><div class="title">${what}</div>
+     <div class="sub">${r.days?(r.days[0]===r.days[1]?D(r.days[0]):D(r.days[0])+' – '+D(r.days[1])):''} · ${B(r.size)}${gone?` · ${gone} ${isAuto?'dropped':'removed for you'}`:''}</div>
+     ${isAuto&&copyNames.length?`<div class="now" style="white-space:normal">Dropping: ${esc(copyNames.join(', '))}</div>`:''}
+     <div class="now"></div>
+     <div class="strip">${m.map((x,j)=>`<button class="tile" data-j="${j}"><div class="im" style="background-image:url('${(x.thumbs||[])[1]||(x.thumbs||[])[0]||''}')"></div><span class="ck" data-ck="${j}">${I.check}</span><div class="tl">${T(x.dur)}${x.day?' · '+D(x.day).replace(/,? \d{4}/,''):''}</div></button>`).join('')}</div></div>
+   <div class="cta"><button class="all" title="Not repeats – keep everything">${I.stack}</button><button class="go"></button></div>`);
+  const tiles=[...c.querySelectorAll('.tile')], go=c.querySelector('.go'), now=c.querySelector('.now');
+  let paint=()=>{tiles.forEach((t,j)=>{t.classList.toggle('on',keep.has(m[j].key));t.classList.toggle('off',!keep.has(m[j].key));t.classList.toggle('hero',j===hero)});
+    const freed=m.filter(x=>!keep.has(x.key)).reduce((s,x)=>s+x.size,0)+m.filter(x=>keep.has(x.key)).reduce((s,x)=>s+x.copies_size,0);
+    go.textContent=keep.size?`Keep ${keep.size} · free ${B(freed)}`:`Delete all ${m.length} · free ${B(freed)}`;
+    go.style.background=keep.size?'#fff':'var(--del)'; go.style.color=keep.size?'#000':'#fff';
+    const x=m[hero]; now.textContent=`Showing ${x.name} · ${x.good?x.good+' stand-out parts':'preview'}${x.copies.length?' · +'+x.copies.length+' copy dropped':''}`};
+  const show=j=>{hero=j; const x=m[j]; c._segs=(x.segs||[]).map(([a,b])=>({key:x.key,a,b})); c.querySelector('.bg').style.backgroundImage=`url('${(x.thumbs||[])[1]||''}')`;
+    c.querySelector('video').poster=(x.thumbs||[])[1]||''; paint(); if(active===c)c._restart(); else c.querySelector('.bars').innerHTML=c._segs.map(()=>'<i><b></b></i>').join('')};
+  tiles.forEach((t,j)=>t.onclick=e=>{ if(e.target.closest('.ck')){keep.has(m[j].key)?keep.delete(m[j].key):keep.add(m[j].key); paint(); navigator.vibrate&&navigator.vibrate(8)} else show(j)});
+  if(isAuto){ tiles.forEach(t=>t.querySelector('.ck').style.pointerEvents='none');
+    go.textContent='Looks right'; go.onclick=()=>next(c);
+    const all2=c.querySelector('.all'); all2.style.width='auto'; all2.style.padding='0 16px'; all2.style.fontWeight='700'; all2.textContent='Let me choose';
+    all2.onclick=()=>decide(c,'repeat',{id:r.id,action:'choose'},'Moved to your Repeats list');
+    const p0=paint; paint=()=>{p0(); go.textContent='Looks right'; go.style.background='#fff'; go.style.color='#000'} }
+  else{
+  go.onclick=()=>decide(c,'repeat',{id:r.id,action:'apply',keep:[...keep]},`Kept ${keep.size} · freed ${go.textContent.split('free ')[1]}`);
+  c.querySelector('.all').onclick=()=>decide(c,'repeat',{id:r.id,action:'keepall'},'Kept all of them');}
+  reel(c); show(hero); return c}
+
+function foldCard(g,i){
+  const c=shell(i,(g.samples||[])[0]);
+  c._segs=(g.segs||[]).map(([key,a,b,name])=>({key,a,b,label:name}));
+  c.querySelector('.bars').innerHTML=c._segs.map(()=>'<i><b></b></i>').join('');
+  const p=g.p??.5, lean=p>=.6?['Looks worth keeping','var(--keep)']:p<=.4?['Looks skippable','var(--del)']:['Could go either way','#ffd60a'];
+  const folder=(g.folder||'').split('\\').filter(Boolean); const name=folder.slice(-1)[0]||g.title;
+  const range=g.days?(g.days[0]===g.days[1]?D(g.days[0]):D(g.days[0])+' – '+D(g.days[1])):'';
+  const KN={video:'videos',photo:'photos',doc:'documents',project:'project files',audio:'audio',archive:'archives',other:'other'};
+  const kinds=`${g.n} file${g.n>1?'s':''} · `+Object.entries(g.kinds||{}).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([k,s])=>`${KN[k]||k} ${B(s)}`).join(', ');
+  if(!(g.segs||[]).length&&!(g.samples||[]).length){ const ic={archive:'🗜️',doc:'📄',project:'🎬',audio:'🎵',other:'📁'}[Object.entries(g.kinds||{}).sort((a,b)=>b[1]-a[1])[0]?.[0]]||'📁';
+    c.insertAdjacentHTML('beforeend',`<div class="files"><div class="fic">${ic}</div>${(g.top||[]).map(([n,s])=>`<div class="frow"><span>${esc(n)}</span><b>${B(s)}</b></div>`).join('')}${g.n>4?`<div class="frow mute">+ ${g.n-4} more</div>`:''}</div>`)}
+  c.insertAdjacentHTML('beforeend',`
+   <div class="rail">
+     <button class="rb keep" data-a="keep"><span class="ic">${I.heart}</span>Keep</button>
+     ${g.trim_save>0?`<button class="rb" data-a="trim"><span class="ic">${I.cut}</span>Cut −${B(g.trim_save)}</button>`:''}
+     <button class="rb del" data-a="delete"><span class="ic">${I.trash}</span>Delete</button>
+     <button class="rb" data-a="later"><span class="ic">${I.later}</span>Later</button></div>
+   <div class="info"><div class="kicker">${esc(folder.slice(-2,-1)[0]||'Folder')}</div><div class="title">${esc(name)}${g.day?' · '+esc(g.day):''}</div>
+     <div class="sub">${kinds}${range?' · '+range:''}</div>
+     ${g.people&&g.people.length?`<div class="ppl">${g.people.filter(x=>x[2]).slice(0,5).map(x=>`<img src="${x[2]}">`).join('')}</div>`:''}
+     <div class="hint"><span class="dot" style="background:${lean[1]}"></span>${lean[0]}${g.nrep?` · ${g.nrep} also in Repeats`:''}</div>
+     <div class="now"></div></div>`);
+  if(!c._segs.length&&g.samples&&g.samples.length){let k=0; const v=c.querySelector('video'); c._play=()=>{clearInterval(c._t); c._t=setInterval(()=>{k=(k+1)%g.samples.length;v.poster=g.samples[k];c.querySelector('.bg').style.backgroundImage=`url('${g.samples[k]}')`},1600)}; c._pause=()=>clearInterval(c._t)}
+  else reel(c);
+  c.querySelectorAll('.rb').forEach(b=>b.onclick=()=>{const a=b.dataset.a; if(a==='later')return next(c);
+    decide(c,'group',{id:g.id,action:a},a==='keep'?`Keeping ${B(g.size)}`:a==='delete'?`Marked ${B(g.size)} to delete`:`Cutting −${B(g.trim_save)}`)});
+  return c}
+
+function dayCard(d,i){
+  const r=d.reel||[]; const c=shell(i,(d.people||[])[0]&&null);
+  c._segs=r.map(s=>({key:s.key,a:s.a,b:s.b,label:s.name}));
+  c.querySelector('.bars').innerHTML=c._segs.map(()=>'<i><b></b></i>').join('');
+  c.insertAdjacentHTML('beforeend',`<div class="info" style="right:16px"><div class="kicker">Memories</div><div class="title">${DL(d.day)}</div>
+    <div class="sub">${r.length} moments from ${d.n} videos · ${T(d.dur)} filmed · ${B(d.size)}</div>
+    ${d.people&&d.people.length?`<div class="ppl">${d.people.filter(Boolean).slice(0,6).map(x=>`<img src="${x}">`).join('')}</div>`:''}
+    <div class="now">${r.length?'':'Not scanned yet'}</div></div>`);
+  reel(c); return c}
+
+/* ---------- actions ---------- */
+let undoFn=null, tt=null;
+function toast(msg,undo){$('#tmsg').textContent=msg; undoFn=undo; $('#tundo').style.display=undo?'':'none'; $('#toast').classList.add('on'); clearTimeout(tt); tt=setTimeout(()=>$('#toast').classList.remove('on'),6000)}
+$('#tundo').onclick=async()=>{ if(undoFn){const f=undoFn; undoFn=null; $('#toast').classList.remove('on'); await f()} };
+function next(c){const n=c.nextElementSibling; if(n)n.scrollIntoView({behavior:'smooth'})}
+async function decide(c,kind,body,msg){
+  navigator.vibrate&&navigator.vibrate(12);
+  try{ const res=await api(kind==='repeat'?'/api/repeat':'/api/decide',body); stat(res.summary); }catch(e){ toast('Could not save – is the computer awake?'); return }
+  decidedHere++; const badge=document.createElement('div'); badge.className='done-badge';
+  const a=body.action; badge.textContent=a==='delete'?'Marked to delete':a==='keepall'?'Kept all':a==='trim'?'Cut':'Saved'; badge.style.background=a==='delete'?'var(--del)':'var(--keep)';
+  c.querySelector('.done-badge')?.remove(); c.appendChild(badge);
+  toast(msg, async()=>{ await api(kind==='repeat'?'/api/repeat':'/api/decide',{id:body.id,action:'undo'}); decidedHere--; badge.remove(); c.scrollIntoView({behavior:'smooth'}); toast('Undone') });
+  setTimeout(()=>next(c),350)}
+
+/* ---------- loading ---------- */
+function stat(s){ if(!s)return; const freed=(s.repeats?.freed||0)+((s.decided_size||{}).delete||0);
+  const R=s.repeats;
+  $('#stat').innerHTML= mode==='rep'?`${R.todo} to choose · ${B(freed)} freed by you<br><button class="pill" onclick="setMode('auto')">✓ ${R.auto} copy sets handled for you · ${B(R.auto_freed)} ›</button>`
+    : mode==='auto'?`<button class="pill" onclick="setMode('rep')">‹ Back to choosing</button><br>${R.auto} sets where there was nothing to choose · ${B(R.auto_freed)} of copies/empty takes`
+    : mode==='fold'?`${s.todo} folders left · ${B(freed)} freed so far` : 'Swipe through your days'}
+async function more(){
+  if(loading||(total&&items.length>=total+decidedHere))return; loading=true; const m=mode;
+  const off=Math.max(0,items.length-decidedHere);
+  try{
+    const r= m==='rep'?await api(`/api/repeats?mode=todo&offset=${off}&limit=6`): m==='auto'?await api(`/api/repeats?mode=auto&offset=${off}&limit=6`): m==='fold'?await api(`/api/queue?mode=uncertain&offset=${off}&limit=6`): await api(`/api/days?offset=${items.length}&limit=4`);
+    if(m!==mode)return; total=r.total; const seen=new Set(items.map(x=>x.id||x.day));
+    for(const it of r.items){ const id=it.id||it.day; if(seen.has(id))continue; const i=items.length; items.push(it);
+      const c= (m==='rep'||m==='auto')?repCard(it,i): m==='fold'?foldCard(it,i): dayCard(it,i); feed.appendChild(c); io.observe(c) }
+    if(!r.items.length&&!items.length)feed.innerHTML=`<div class="empty"><div><div style="font-size:44px">🎉</div><div class="title">All done here</div><div class="sub">Nothing left in this list.</div></div></div>`;
+  }catch(e){ toast('Could not load – is the computer awake?') } finally{loading=false}}
+function setMode(m){ mode=m; items=[]; total=0; decidedHere=0; active=null; document.querySelectorAll('video').forEach(v=>{v.pause();v.removeAttribute('src');v.load()});
+  feed.innerHTML=''; feed.scrollTop=0; document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.m===(m==='auto'?'rep':m)));
+  api('/api/summary').then(stat).catch(()=>{}); more()}
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)active._pause&&active._pause()});
+if(!localStorage.tipSeen){const t=document.createElement('div'); t.className='first-tip'; t.innerHTML=`<b>Quick review</b>
+  <div class="row"><span>↕</span>Swipe up for the next one (nothing is decided by skipping)</div>
+  <div class="row"><span>🔁</span><div><b style="font-size:16px">Repeats:</b> tap a thumbnail to watch it, tap its ✓ to keep or drop it, then the white button</div></div>
+  <div class="row"><span>♥</span>Folders: Keep, Delete, or Cut the empty bits</div>
+  <div class="row"><span>🔈</span>Tap the video for sound</div>
+  <div class="row"><span>↩</span>Every choice can be undone. Nothing is deleted until you approve the final list on your computer.</div>
+  <button>Got it</button>`; t.querySelector('button').onclick=()=>{localStorage.tipSeen=1;t.remove()}; document.body.appendChild(t)}
+setMode('rep');
+</script>
+</body></html>

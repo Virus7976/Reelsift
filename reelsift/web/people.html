@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reelsift · People</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#e3e6eb;--keep:#2e7d32;--del:#c62828;--acc:#1565c0}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e9ee;--mute:#9aa3af;--line:#2c323b}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0}a{color:var(--acc)}.mute{color:var(--mute)}.small{font-size:13px}
+main{max-width:1000px;margin:0 auto;padding:14px 14px 80px}
+.p{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 12px}
+.p.named{opacity:.75}.faces{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.f{position:relative}.f img{width:72px;height:72px;border-radius:8px;object-fit:cover;display:block;background:#0002}
+.f button{position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:0;background:var(--del);color:#fff;font-size:13px;line-height:22px;padding:0;cursor:pointer}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=text]{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;min-width:0;flex:1 1 180px}
+button.b{font:inherit;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;color:#fff;background:var(--acc)}
+button.g{background:none;color:var(--ink);border:1px solid var(--line)}
+.tag{display:inline-block;border-radius:12px;padding:1px 9px;font-size:12px;border:1px solid var(--line);background:var(--bg)}
+.filter button{font:inherit;border:1px solid var(--line);background:none;color:var(--ink);padding:5px 12px;border-radius:16px;cursor:pointer}
+.filter button.on{background:var(--ink);color:var(--card)}
+</style></head><body>
+<header>
+  <h1>People</h1>
+  <span class="small mute" id="count">loading…</span>
+  <span class="filter"><button data-f="todo" class="on">To name</button> <button data-f="all">All</button></span>
+  <a class="small" href="/">Back to review</a>
+</header>
+<main id="main"></main>
+<datalist id="names"></datalist>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let all=[], filt='todo';
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());
+async function load(){ all=await (await fetch('/api/people')).json(); draw(); }
+function draw(){
+  const named=all.filter(p=>p.name!==null), todo=all.filter(p=>p.name===null);
+  $('#count').textContent=`${todo.length} to name · ${named.length} named`;
+  $('#names').innerHTML=[...new Set(all.map(p=>p.name).filter(Boolean))].sort().map(n=>`<option value="${esc(n)}">`).join('');
+  const list=filt==='todo'?todo:all;
+  $('#main').innerHTML=list.length?list.map(p=>card(p)).join(''):'<p class="mute">Everyone is named. New faces show up here after the next scan.</p>';
+}
+function card(p){
+  const state=p.name===null?(p.guess?`<span class="tag">looks like ${esc(p.guess)}</span>`:'')
+    :p.name===''?'<span class="tag">stranger</span>':`<span class="tag">${esc(p.name)}${p.named_by==='known'?' · from your known people':''}</span>`;
+  return `<div class="p ${p.name!==null?'named':''}" id="p${p.id}">
+   <div class="row"><b>${p.files} file${p.files==1?'':'s'}</b><span class="small mute">${p.faces} faces</span>${state}</div>
+   <div class="faces">${p.crops.map(c=>`<div class="f"><img loading="lazy" src="/t/${esc(c.crop)}" alt=""><button title="Not this person" onclick="notThis(${c.id},${p.id})">×</button></div>`).join('')}</div>
+   <form class="row" onsubmit="return save(event,${p.id})">
+     <input type="text" list="names" placeholder="Name" value="${esc(p.name||p.guess||'')}" autocomplete="off">
+     <button class="b">Save</button>
+     <button type="button" class="b g" onclick="nameAs(${p.id},'')">Stranger</button>
+     ${p.name!==null?`<button type="button" class="b g" onclick="nameAs(${p.id},null)">Forget</button>`:''}
+   </form></div>`;
+}
+async function nameAs(id,name){ await post('/api/person_name',{id,name}); const p=all.find(x=>x.id===id); p.name=name; p.named_by=name===null?null:'you'; draw(); }
+function save(e,id){ e.preventDefault(); const v=e.target.querySelector('input').value.trim(); if(v) nameAs(id,v); return false; }
+async function notThis(face,id){ await post('/api/face_not',{face}); const p=all.find(x=>x.id===id); p.crops=p.crops.filter(c=>c.id!==face); p.faces--; draw(); }
+document.querySelectorAll('.filter button').forEach(b=>b.onclick=()=>{filt=b.dataset.f; document.querySelectorAll('.filter button').forEach(x=>x.classList.toggle('on',x===b)); draw();});
+load();
+</script></body></html>

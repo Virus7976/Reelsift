@@ -159,6 +159,7 @@ The AI models (about 750 MB) download on the first scan that needs them, or ahea
 ## Quick start
 
 ```sh
+reelsift import                                # optional: copy a phone, SD card or drone in (never changes the device)
 reelsift init "D:/Videos" "D:/Phone backup"   # writes reelsift.toml in this folder: your settings
 reelsift scan                                  # index, look, sort (resumable: stop and re-run any time)
 reelsift review --phone                        # opens the review app, and prints a link + key for your phone
@@ -172,6 +173,64 @@ reelsift tidy                # dry run: shows what would move
 reelsift tidy --to "E:/Removed" --apply    # move what you dropped there
 reelsift tidy --undo         # changed your mind: everything goes back
 ```
+
+<br>
+
+## Devices, people and descriptions
+
+<details open>
+<summary><b>Import from your phone, cards and drones</b></summary>
+
+<br>
+
+`reelsift import` copies everything it finds into `~/Reelsift/Imports`, one folder per device, and checks every file's size against the device. It never changes or deletes anything on the device, and a second run only copies what is new. The import folder is then scanned like any source.
+
+| Device | How |
+|---|---|
+| Android phone, USB | Turn on USB debugging, plug in, tap **Allow**. Needs `adb` (`winget install Google.PlatformTools` · `brew install android-platform-tools` · `apt install adb`) |
+| Android phone, Wi-Fi | **Wireless debugging** on the phone. Once: `reelsift import --pair HOST:PORT CODE`. Then `reelsift import --connect HOST:PORT` |
+| SD card, drone, action camera | Anything mounted with a `DCIM` folder is found by itself |
+| Anything else | `reelsift import --from "E:/Old phone" --name "Old phone"` |
+
+`reelsift import --list` shows what it finds and what was imported. Which phone folders are copied is `[devices] phone_folders`.
+</details>
+
+<details>
+<summary><b>Name the people once</b></summary>
+
+<br>
+
+Faces are grouped into people during `scan`. Open the review app and go to **People** (also on the phone): each group shows its faces and a guess. Type a name once and every file with that person gets it. **Stranger** keeps someone out of names; the **×** on a face takes it out of a group that is not them.
+
+Guesses come from your **known people**: a folder with one sub-folder per person and a few photos of each (`[people] known`). Clear matches are named for you. Already named everyone in digiKam? `reelsift people --from-digikam path/to/digikam4.db` fills that folder from your digiKam face tags.
+</details>
+
+<details>
+<summary><b>Describe what you keep</b> (speech and a local vision model)</summary>
+
+<br>
+
+`reelsift describe` writes down what is said in each video (faster-whisper: `pip install "reelsift[describe]"`) and asks a vision model running in [Ollama](https://ollama.com) on your computer what is happening (`ollama pull qwen3.5:4b`). The people you named are passed in, so it uses their names and never invents any. Each file gets a subject, what is happening, a title, a description, the setting, objects, text in view, mood and search tags. Turn it on with `[describe] enabled = true`.
+</details>
+
+<details>
+<summary><b>Names and metadata</b></summary>
+
+<br>
+
+`[compress] name` can use what Reelsift learned about each file:
+
+```toml
+name = "{yyyy}/{yyyy}-{mm}/{date}_{subject}_{people}_{what}_v{take}"
+# 2024/2024-07/2024-07-14_hockey_alex-ben_alex-scores-a-goal_v1.mp4
+```
+
+`{subject}` and `{what}` come from `describe`, `{people}` from the names you gave, `{take}` counts up when a name is taken. Empty parts are left out.
+
+Every filed file gets XMP metadata ([ExifTool](https://exiftool.org) needed): title, description, what was said, keywords, `PersonInImage`, digiKam and Lightroom people tags, and the original path. The output folder also gets `reelsift-index.jsonl`: one JSON line per file with all of it, so any program (or an AI) can read your whole library later.
+
+Photos you keep are filed whole: never re-encoded, never shrunk. With `merge_brackets = true`, a drone's bracketed shots (3 exposures of one scene) become one 16-bit HDR TIFF, and the original shots are left as they were.
+</details>
 
 <br>
 
@@ -446,10 +505,14 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 | Command | What it does |
 |---|---|
 | `reelsift init [folders…]` | Write a starter `reelsift.toml` (`--global` for `~/.config/reelsift/`) |
+| `reelsift import` | Copy phones, cards and drones in. `--list`, `--from DIR`, `--connect`/`--pair` for Wi-Fi |
 | `reelsift scan` | Index, look and sort. `--no-ai` for checksums and rules only |
 | `reelsift review` | Open the review app. `--phone` to use it from your phone too |
 | `reelsift status` | Counts and sizes per bucket |
 | `reelsift search "words"` | Find moments by describing them |
+| `reelsift people` | List the people found. `--from-digikam DB` fills your known-people folder |
+| `reelsift describe` | Speech to text and a description of each kept file. `--speech`, `--limit N` |
+| `reelsift run` | Everything that needs no one at the keyboard: import, scan, describe, file what you already kept |
 | `reelsift compress` | Compress what you kept. `--plan` to see the list, `--once` to stop when done |
 | `reelsift tidy` | Show what you dropped. `--to DIR --apply` moves it, `--undo` puts it back |
 | `reelsift export` | The whole plan as a CSV, for a spreadsheet or your own scripts |

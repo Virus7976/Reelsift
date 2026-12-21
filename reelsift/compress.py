@@ -1,4 +1,4 @@
-"""Compress the videos you chose to keep. Never touches a source file.
+"""Compress the videos you chose to keep, and file the photos. Never touches a source file.
 
 Each video is encoded on this computer (the staging folder), checked, and then copied to your output folder by a
 background copier that waits whenever the output is unreachable (a NAS that drops out, an unplugged drive).
@@ -127,6 +127,8 @@ def logdb():
     con = sqlite3.connect(compress_db(), timeout=60); con.execute("PRAGMA journal_mode=WAL")
     con.execute("""CREATE TABLE IF NOT EXISTS done(sha TEXT PRIMARY KEY, src TEXT, out TEXT, status TEXT, src_size INT, out_size INT,
                    src_dur REAL, out_dur REAL, keep TEXT, settings TEXT, started TEXT, finished TEXT, secs REAL, err TEXT)""")
+    if "meta" not in {r[1] for r in con.execute("PRAGMA table_info(done)")}:
+        con.execute("ALTER TABLE done ADD COLUMN meta TEXT")   # what was written into the file (see filing.py)
     return con
 
 
@@ -141,26 +143,53 @@ def probe(p):
 
 
 def todo(log_con):
-    """Videos you (or the automatic copy handling) chose to keep, one per recording, not done yet. Your own choices first."""
+    """What you (or the automatic copy handling) chose to keep, one per recording, not done yet. Your own choices first.
+    Videos are compressed; photos are copied as they are; bracketed shots can be merged (see filing.py)."""
+    from . import filing
     if not os.path.exists(review_db()):
         return []
+    C = cfg()["compress"]
+    kinds = ("video", "photo") if C["photos"] == "copy" else ("video",)
     rc = sqlite3.connect(f"file:{review_db()}?mode=ro", uri=True, timeout=60)
     rows = rc.execute("SELECT path, action, trim, source FROM review_files WHERE action IN ('keep','trim','best')").fetchall(); rc.close()
     cc = sqlite3.connect(f"file:{catalog_db()}?mode=ro", uri=True, timeout=300)
-    vids = {p.lower(): (sha, size, mt) for p, sha, size, mt in cc.execute(
-        "SELECT path, sha256, size, mtime FROM files WHERE side='src' AND present=1 AND kind='video'")}
-    created = dict(cc.execute("SELECT key, created FROM media WHERE key NOT LIKE 'arc:%'")) if cc.execute(
-        "SELECT 1 FROM sqlite_master WHERE name='media'").fetchone() else {}
-    cc.close()
-    done = {s for (s,) in log_con.execute("SELECT sha FROM done WHERE status IN ('done','copied')")}
-    out, seen = [], set()
+    files = {p.lower(): (sha, size, mt, kind) for p, sha, size, mt, kind in cc.execute(
+        "SELECT path, sha256, size, mtime, kind FROM files WHERE side='src' AND present=1 AND kind IN ('video','photo')")}
+    has_media = cc.execute("SELECT 1 FROM sqlite_master WHERE name='media'").fetchone()
+    created = dict(cc.execute("SELECT key, created FROM media WHERE key NOT LIKE 'arc:%'")) if has_media else {}
+    gps = {k: (la, lo) for k, la, lo in cc.execute("SELECT key, gps_lat, gps_lon FROM media WHERE gps_lat IS NOT NULL")} if has_media else {}
+    dur = dict(cc.execute("SELECT key, duration FROM media WHERE duration IS NOT NULL")) if has_media else {}
+    done = {s for (s,) in log_con.execute("SELECT sha FROM done WHERE status IN ('done','copied','merged')")}
+    out, seen, photos = [], set(), []
     for p, a, trim, src in sorted(rows, key=lambda r: (r[3] != "you", r[0].lower())):
-        v = vids.get(p.lower())
-        if not v or not v[0] or v[0] in done or v[0] in seen or not os.path.exists(p):
+        v = files.get(p.lower())
+        if not v or not v[0] or v[3] not in kinds or v[0] in seen or not os.path.exists(p):
             continue
         seen.add(v[0])
-        out.append(dict(path=p, sha=v[0], size=v[1], day=day_of(created.get(v[0]), v[2]) or "0000-00-00",
-                        keep=json.loads(trim) if (a in ("trim", "best") and trim) else None))
+        job = dict(path=p, sha=v[0], size=v[1], kind=v[3], day=day_of(created.get(v[0]), v[2]) or "0000-00-00",
+                   keep=json.loads(trim) if (v[3] == "video" and a in ("trim", "best") and trim) else None,
+                   gps=gps.get(v[0]), duration=dur.get(v[0]))
+        (photos if v[3] == "photo" else out).append(job)
+    # Bracketed shots: one merged image instead of the separate exposures.
+    if C["merge_brackets"]:
+        for group in filing.bracket_sets(photos):
+            ids = {id(j) for j in group}
+            photos = [j for j in photos if id(j) not in ids]
+            first = group[len(group) // 2]
+            out.append(dict(first, kind="hdr", sha="hdr:" + "+".join(j["sha"][:16] for j in group),
+                            members=[j["path"] for j in group], member_shas=[j["sha"] for j in group],
+                            size=sum(j["size"] for j in group)))
+    out += photos
+    out = [j for j in out if j["sha"] not in done]
+    # Names that use the description wait until `reelsift describe` has looked at the file.
+    if filing.uses_description() and cfg()["describe"]["enabled"]:
+        from . import describe as dsc
+        ready = [j for j in out if dsc.ready(j["sha"] if j["kind"] != "hdr" else j["member_shas"][len(j["member_shas"]) // 2], cc)]
+        filing.log_wait(len(out) - len(ready)); out = ready
+    from . import describe as dsc
+    for j in out:
+        j["info"] = dsc.info(j["sha"] if j["kind"] != "hdr" else j["member_shas"][len(j["member_shas"]) // 2], cc)
+    cc.close()
     return out
 
 
@@ -180,20 +209,27 @@ def quality_args(vcodec: str, crf) -> list[str]:
     return ["-crf", q]
 
 
-def rel_name(job):
-    d = job["day"]; stem = re.sub(r'[<>:"/\\|?*]+', "_", os.path.splitext(os.path.basename(job["path"]))[0]).strip(" .") or "video"
-    name = cfg()["compress"]["name"].format(yyyy=d[:4], mm=d[5:7], dd=d[8:10], date=d, stem=stem)
-    return os.path.join(*re.split(r"[\\/]", name))
+def rel_name(job, take=1):
+    from . import filing
+    return filing.render(job, take)
+
+
+def out_ext(job):
+    return {"video": ".mp4", "hdr": ".tif"}.get(job.get("kind", "video"), os.path.splitext(job["path"])[1].lower())
 
 
 def out_path(job):
-    """A path under staging that is free both there and in the output folder."""
-    rel = rel_name(job); base = rel; n = 2
-    taken = lambda r: any(os.path.exists(os.path.join(root, r + ext)) for root in (out_root(), staging())
-                          for ext in (".mp4", os.path.splitext(job["path"])[1].lower()))
+    """A path under staging that is free both there and in the output folder. With {take} in the name the next take
+    number is used (..._v2); without it, _2, _3 ... is added."""
+    exts = {out_ext(job), os.path.splitext(job["path"])[1].lower()}
+    taken = lambda r: any(os.path.exists(os.path.join(root, r + ext)) for root in (out_root(), staging()) for ext in exts)
+    take = 1; rel = rel_name(job, take); base = rel; n = 2
     while taken(rel):
-        rel = f"{base}_{n}"; n += 1
-    return os.path.join(staging(), rel + ".mp4")
+        if "{take}" in cfg()["compress"]["name"]:
+            take += 1; rel = rel_name(job, take)
+        else:
+            rel = f"{base}_{n}"; n += 1
+    return os.path.join(staging(), rel + out_ext(job))
 
 
 def encode(job, dst):
@@ -246,6 +282,7 @@ def copier():
     only after the copy's size has been checked (and it is only ever our own compressed copy)."""
     con = sqlite3.connect(compress_db(), timeout=60); out = out_root()
     while True:
+        moved = False
         for f in staged_files():
             if time.time() - os.path.getmtime(f) < 60:
                 continue
@@ -266,10 +303,21 @@ def copier():
                         os.remove(tmp); raise RuntimeError("copy size mismatch")
                     os.replace(tmp, dst)
                 con.execute("UPDATE done SET out=? WHERE out=?", (dst, f)); con.commit()
-                os.remove(f); say(f"copied to output: {rel}")
+                os.remove(f); say(f"copied to output: {rel}"); moved = True
             except Exception as e:
                 say(f"copy will retry {rel}: {str(e)[:200]}"); break
+        if moved:
+            write_index(con)
         time.sleep(30)
+
+
+def write_index(con=None):
+    from . import filing
+    con = con or sqlite3.connect(compress_db(), timeout=60)
+    try:
+        filing.write_index(out_root(), con.execute("SELECT out, meta FROM done WHERE status IN ('done','copied','merged') ORDER BY out"))
+    except OSError as e:
+        say(f"could not write the index: {e}")
 
 
 def staged_size():
@@ -298,13 +346,54 @@ class SingleInstance:
         return True
 
 
+def do_job(job, log_con):
+    """Make one output file in staging (compress, copy or merge), write its metadata, and log it."""
+    c = cfg()["compress"]
+    t0 = time.time(); started = now()
+    try:
+        from . import filing
+        dst = out_path(job); sdur = odur = job.get("duration")
+        if job["kind"] == "photo":
+            filing.copy_photo(job["path"], dst); tmp = dst; osz = os.path.getsize(dst); status = "copied"
+        elif job["kind"] == "hdr":
+            tmp = dst + ".part.tif"; os.makedirs(os.path.dirname(dst), exist_ok=True)
+            filing.merge_brackets(job["members"], tmp); osz = os.path.getsize(tmp); status = "merged"
+        else:
+            tmp, sdur, odur = encode(job, dst); osz = os.path.getsize(tmp); status = "done"
+        if job["kind"] == "video" and not job["keep"] and osz >= float(c["copy_if_ratio_above"]) * job["size"]:
+            os.remove(tmp); dst = os.path.splitext(dst)[0] + os.path.splitext(job["path"])[1].lower()
+            tmp = dst + ".part" + os.path.splitext(dst)[1]
+            shutil.copy2(job["path"], tmp); osz = os.path.getsize(tmp); status = "copied"
+            if osz != job["size"]:
+                os.remove(tmp); raise RuntimeError("copy size mismatch")
+        if tmp != dst:
+            os.replace(tmp, dst)
+        rec = filing.meta_record(job, dst); filing.write_metadata(dst, rec)
+        os.utime(dst, None)   # fresh time: the copier leaves it until the log row is written
+        log_con.execute("INSERT OR REPLACE INTO done(sha, src, out, status, src_size, out_size, src_dur, out_dur, keep, settings, "
+                        "started, finished, secs, err, meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (job["sha"], job["path"], dst, status, job["size"], osz, sdur, odur, json.dumps(job["keep"]), settings_tag(),
+                         started, now(), round(time.time() - t0, 1), None, json.dumps(rec, ensure_ascii=False)))
+        for ms in job.get("member_shas") or []:   # the separate exposures are done: they live on in the merge
+            log_con.execute("INSERT OR REPLACE INTO done(sha, src, out, status, src_size, finished) VALUES(?,?,?,?,?,?)",
+                            (ms, job["path"], dst, "merged", 0, now()))
+        log_con.commit()
+        say(f"{status}: {os.path.basename(job['path'])} {job['size'] / 1e6:.0f} MB -> {osz / 1e6:.0f} MB "
+            f"({100 * osz / max(job['size'], 1):.0f}%) in {time.time() - t0:.0f}s")
+    except Exception as e:
+        log_con.execute("INSERT OR REPLACE INTO done(sha, src, status, src_size, keep, settings, started, finished, secs, err) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?)", (job["sha"], job["path"], "failed", job["size"], json.dumps(job["keep"]),
+                                                        settings_tag(), started, now(), round(time.time() - t0, 1), str(e)[:500]))
+        log_con.commit(); say(f"FAILED: {job['path']}: {str(e)[:300]}")
+
+
 def main(plan=False, once=False):
     if not find_tool("ffmpeg") or not find_tool("ffprobe"):
         raise SystemExit("ffmpeg and ffprobe are needed: https://ffmpeg.org/download.html (or: winget install ffmpeg / brew install ffmpeg / apt install ffmpeg)")
     c = cfg()["compress"]; log_con = logdb()
     if plan:
         jobs = todo(log_con)
-        print(f"{len(jobs)} videos to compress ({sum(j['size'] for j in jobs) / 1e9:.1f} GB of originals) -> {out_root()}")
+        print(f"{len(jobs)} files to file ({sum(j['size'] for j in jobs) / 1e9:.1f} GB of originals) -> {out_root()}")
         for j in jobs[:30]:
             print("  ", rel_name(j), " <- ", j["path"], "(cut)" if j["keep"] else "")
         return
@@ -337,7 +426,7 @@ def main(plan=False, once=False):
                     say("STOP found - stopping"); return
                 time.sleep(10)
             continue
-        say(f"{len(jobs)} videos to do ({sum(j['size'] for j in jobs) / 1e9:.1f} GB of originals)")
+        say(f"{len(jobs)} files to do ({sum(j['size'] for j in jobs) / 1e9:.1f} GB of originals)")
         for job in jobs:
             if os.path.exists(stop_file()):
                 say("STOP found - stopping"); return
@@ -346,26 +435,7 @@ def main(plan=False, once=False):
                 say("staging is full - waiting for the copier to catch up")
                 while staged_size() > limit / 2:
                     time.sleep(60)
-            t0 = time.time(); started = now()
-            try:
-                dst = out_path(job); tmp, sdur, odur = encode(job, dst); osz = os.path.getsize(tmp); status = "done"
-                if not job["keep"] and osz >= float(c["copy_if_ratio_above"]) * job["size"]:
-                    os.remove(tmp); dst = os.path.splitext(dst)[0] + os.path.splitext(job["path"])[1].lower()
-                    tmp = dst + ".part" + os.path.splitext(dst)[1]
-                    shutil.copy2(job["path"], tmp); osz = os.path.getsize(tmp); status = "copied"
-                    if osz != job["size"]:
-                        os.remove(tmp); raise RuntimeError("copy size mismatch")
-                os.replace(tmp, dst); os.utime(dst, None)   # fresh time: the copier leaves it until the log row is written
-                log_con.execute("INSERT OR REPLACE INTO done VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                (job["sha"], job["path"], dst, status, job["size"], osz, sdur, odur, json.dumps(job["keep"]), settings_tag(),
-                                 started, now(), round(time.time() - t0, 1), None)); log_con.commit()
-                say(f"{status}: {os.path.basename(job['path'])} {job['size'] / 1e6:.0f} MB -> {osz / 1e6:.0f} MB "
-                    f"({100 * osz / max(job['size'], 1):.0f}%) in {time.time() - t0:.0f}s")
-            except Exception as e:
-                log_con.execute("INSERT OR REPLACE INTO done(sha, src, status, src_size, keep, settings, started, finished, secs, err) "
-                                "VALUES(?,?,?,?,?,?,?,?,?,?)", (job["sha"], job["path"], "failed", job["size"], json.dumps(job["keep"]),
-                                                                settings_tag(), started, now(), round(time.time() - t0, 1), str(e)[:500]))
-                log_con.commit(); say(f"FAILED: {job['path']}: {str(e)[:300]}")
+            do_job(job, log_con)
         if once:
             # let the copier finish what is staged
             while staged_files():

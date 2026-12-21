@@ -9,10 +9,14 @@ from . import __version__, config
 
 HELP = """\
   reelsift init [FOLDER ...]       write reelsift.toml here (the folders become your sources)
+  reelsift import                  copy phones, camera cards and drones in (USB or Wi-Fi); never changes the device
   reelsift scan                    index, checksum, analyse and sort everything (re-runs only do what changed)
   reelsift review [--phone]        open the review app (--phone: also on your phone, same Wi-Fi)
+  reelsift people                  name the people it found (--from-digikam DB fills your known-people folder)
+  reelsift describe                what is said and what is happening, for everything you keep (local AI)
   reelsift compress                compress what you kept, until stopped (--once, --plan)
   reelsift tidy                    show what would be moved aside (--to FOLDER --apply, --undo)
+  reelsift run                     all of it, unattended: import, scan, describe, file what you already kept
   reelsift status | export | search "text" | doctor | models | autostart on|off
 """
 
@@ -44,10 +48,61 @@ def cmd_scan(a):
             media.similar()
             if config.cfg()["ai"]["faces"]:
                 media.people()
+                from . import names
+                names.run()
             catalog.classify()   # good parts are scored on what is worth keeping
             moments.run(a.limit)
     catalog.classify()
     log("scan done. Next: reelsift review")
+
+
+def cmd_import(a):
+    from . import devices
+    if a.pair:
+        devices.connect(a.pair[0], a.pair[1]); return
+    if a.connect:
+        devices.connect(a.connect)
+    if a.list:
+        devices.listing(); return
+    raise SystemExit(devices.run(a.source, a.name, a.only))
+
+
+def cmd_people(a):
+    from . import names
+    if a.from_digikam:
+        names.from_digikam(a.from_digikam, a.per_person)
+        names.run(); return
+    names.run()
+    ppl = names.listing()
+    unnamed = [p for p in ppl if p["name"] is None]
+    print(f"{len(ppl)} people found: {len(ppl) - len(unnamed)} named, {len(unnamed)} to name on the People page "
+          f"(reelsift review, then People).")
+    for p in ppl[:40]:
+        state = p["name"] if p["name"] else (f"guess: {p['guess']} ({p['guess_score']})" if p["guess"] else "?")
+        print(f"  #{p['id']:<5} {p['files']:>5} files  {state}" + ("  (stranger)" if p["name"] == "" else ""))
+
+
+def cmd_describe(a):
+    from . import describe
+    describe.run(a.limit, a.speech)
+
+
+def cmd_run(a):
+    """Everything that needs no one at the keyboard, in order. Review stays yours: only what you kept is filed."""
+    from . import devices
+    from .util import log
+    if devices.phones() or devices.cards():
+        devices.run()
+    cmd_scan(argparse.Namespace(no_ai=False, limit=None))
+    if config.cfg()["describe"]["enabled"]:
+        from . import describe
+        try:
+            describe.run()
+        except SystemExit as e:
+            log(f"describe skipped: {e}")
+    from . import compress
+    compress.main(once=True)
+    log("run done. Review anything new: reelsift review --phone")
 
 
 def cmd_review(a):
@@ -97,7 +152,7 @@ def cmd_doctor(a):
     ok = lambda b: "ok " if b else "-- "
     print(f"reelsift {__version__}, Python {sys.version.split()[0]}")
     print(f"{ok(config.path())} config: {config.path() or 'none found (reelsift init)'}")
-    srcs = config.cfg()["library"]["sources"]
+    srcs = config.sources()
     print(f"{ok(srcs)} sources: {', '.join(srcs) or 'none set'}")
     for s in srcs + config.cfg()["library"]["archive"]:
         if not os.path.exists(config.expand(s)):
@@ -109,6 +164,17 @@ def cmd_doctor(a):
         print(f"ok  AI extra installed; will run on: {media.providers()[0]}")
     except ImportError:
         print("--  AI extra not installed (checksum duplicates only): pip install \"reelsift[ai]\"")
+    from . import devices
+    print(f"{ok(devices.find_adb())} adb (phones): {devices.find_adb() or 'not found (only needed to import Android phones)'}")
+    print(f"{ok(find_tool('exiftool'))} exiftool (metadata in files): {find_tool('exiftool') or 'not found: names and the index still work'}")
+    if config.cfg()["describe"]["enabled"]:
+        from . import describe
+        print(f"{ok(describe.ollama_ok())} Ollama at {config.cfg()['describe']['ollama_url']}")
+        try:
+            import faster_whisper  # noqa: F401
+            print("ok  faster-whisper (speech)")
+        except ImportError:
+            print('--  faster-whisper missing: pip install "reelsift[describe]"')
     try:
         import psutil  # noqa: F401
         print("ok  psutil (pause for games, low priority)")
@@ -130,10 +196,25 @@ def main(argv=None):
     s = sub.add_parser("init", help="write a starter reelsift.toml"); s.add_argument("folders", nargs="*")
     s.add_argument("--global", dest="global_", action="store_true", help="write ~/.config/reelsift/reelsift.toml")
     s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_init)
+    s = sub.add_parser("import", help="copy phones, cards and cameras in (never changes the device)")
+    s.add_argument("--from", dest="source", metavar="FOLDER", help="import this folder (a mounted phone, an old drive ...)")
+    s.add_argument("--name", help="folder name for --from (default: the folder's own name)")
+    s.add_argument("--only", metavar="SERIAL|LABEL", help="only this phone or card")
+    s.add_argument("--list", action="store_true", help="show phones and cards found, and what was imported")
+    s.add_argument("--connect", metavar="HOST:PORT", help="phone over Wi-Fi (Wireless debugging)")
+    s.add_argument("--pair", nargs=2, metavar=("HOST:PORT", "CODE"), help="pair a phone for Wi-Fi once, with its code")
+    s.set_defaults(fn=cmd_import)
     s = sub.add_parser("scan", help="index, analyse and sort"); s.add_argument("--no-ai", action="store_true")
     s.add_argument("--limit", type=int); s.set_defaults(fn=cmd_scan)
     s = sub.add_parser("review", help="open the review app"); s.add_argument("--phone", action="store_true")
     s.add_argument("--no-browser", action="store_true"); s.add_argument("--port", type=int); s.set_defaults(fn=cmd_review)
+    s = sub.add_parser("people", help="name the people found")
+    s.add_argument("--from-digikam", metavar="DIGIKAM4_DB", help="copy the faces you named in digiKam into your known-people folder")
+    s.add_argument("--per-person", type=int, default=40); s.set_defaults(fn=cmd_people)
+    s = sub.add_parser("describe", help="speech to text and a description of each kept file (local)")
+    s.add_argument("--speech", action="store_true", help="speech only"); s.add_argument("--limit", type=int)
+    s.set_defaults(fn=cmd_describe)
+    sub.add_parser("run", help="import, scan, describe and file, unattended").set_defaults(fn=cmd_run)
     s = sub.add_parser("compress", help="compress what you kept"); s.add_argument("--once", action="store_true")
     s.add_argument("--plan", action="store_true"); s.set_defaults(fn=cmd_compress)
     s = sub.add_parser("tidy", help="move what you dropped aside (never deletes)"); s.add_argument("--to")

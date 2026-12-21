@@ -31,6 +31,8 @@ ai = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16"
 ai-directml = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16", "onnxruntime-directml>=1.17"]
 # The same, on an NVIDIA card with CUDA (Linux / Windows).
 ai-cuda = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16", "onnxruntime-gpu>=1.17"]
+# Speech to text for `reelsift describe` (descriptions themselves use Ollama, installed separately).
+describe = ["faster-whisper>=1.0"]
 dev = ["pytest>=8", "build>=1"]
 
 [project.scripts]

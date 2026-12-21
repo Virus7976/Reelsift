@@ -32,6 +32,12 @@ shared list of what is planned, what is being done, and by whom. Keep it current
 - Stopping before it is done: comment what is done, what is left, and where it is (branch, commit).
   Then remove `in progress`.
 
+## Merging
+
+- When a pull request's tests all pass, merge it yourself. Do not ask the owner first.
+- Tests not green: fix them, or comment on the issue why it is stuck. Never merge red.
+- A test job that never started (no runner free) is not a failure: run it again, then merge when it passes.
+
 ## Never
 
 - Never put personal data in this repo, an issue or a pull request: no family names, home network

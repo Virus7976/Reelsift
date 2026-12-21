@@ -71,4 +71,10 @@ object Link {
         p = p.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/")
         return if (p.isEmpty()) "" else "$p/"
     }
+
+    /** True when [rel] ("DCIM/Camera/a.jpg") sits in one of [folders] ("DCIM", "Android/media/x"), any case. */
+    fun inFolders(rel: String, folders: List<String>): Boolean {
+        val r = rel.trim('/').lowercase()
+        return folders.map { it.trim('/').lowercase() }.any { it.isNotEmpty() && (r == it || r.startsWith("$it/")) }
+    }
 }

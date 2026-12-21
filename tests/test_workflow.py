@@ -154,9 +154,14 @@ def test_phone_app_upload(lib, monkeypatch):
     with pytest.raises(IOError):
         devices.receive_upload("My phone", "DCIM/c.mp4", 10, None, io.BytesIO(b"short"))
     assert not any(n.startswith("c.mp4") for n in os.listdir(imp / "My phone" / "DCIM"))
+    # only the chosen phone folders come in: never Documents or Music, where notes apps keep their files
+    assert devices.upload_needed("My phone", [{"rel": "Documents/Vault/Attachments/x.jpg", "size": 1},
+                                              {"rel": "Music/a.mp3", "size": 1}, {"rel": "Uploads/picked.jpg", "size": 1}]) == ["Uploads/picked.jpg"]
+    with pytest.raises(ValueError):
+        devices.receive_upload("My phone", "Documents/Vault/x.jpg", 1, None, io.BytesIO(b"x"))
     # a path can never climb out of the phone's folder
-    p = devices.receive_upload("My phone", "../../evil.txt", 1, None, io.BytesIO(b"x"))
+    p = devices.receive_upload("My phone", "DCIM/../../evil.txt", 1, None, io.BytesIO(b"x"))
     assert os.path.realpath(p).startswith(os.path.realpath(imp / "My phone"))
     # a phone also imported over USB keeps one folder: "Pixel-8" from the app finds "Pixel 8 4F2QA" from adb
     (imp / "Pixel 8 4F2QA").mkdir()
-    assert "Pixel 8 4F2QA" in devices.receive_upload("Pixel-8", "DCIM/x.jpg", 1, None, io.BytesIO(b"x"))
+    assert "Pixel 8 4F2QA" in devices.receive_upload("Pixel-8", "DCIM/y.jpg", 1, None, io.BytesIO(b"y"))

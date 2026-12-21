@@ -886,7 +886,8 @@ class H(BaseHTTPRequestHandler):
                 export_csv(); return self.send(200, {"n": n, "summary": summary()})
             if u == "/api/upload/have":
                 from . import devices
-                return self.send(200, {"need": devices.upload_needed(body.get("device", ""), body.get("files", []))})
+                return self.send(200, {"need": devices.upload_needed(body.get("device", ""), body.get("files", [])),
+                                      "folders": list(cfg()["devices"]["phone_folders"]) + ["Uploads"]})
             if u == "/api/person_name":
                 from . import names
                 names.set_name(int(body["id"]), body.get("name")); return self.send(200, {"ok": True})

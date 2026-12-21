@@ -331,10 +331,21 @@ def _have(dst: str, size: int) -> bool:
     return False
 
 
+def upload_allowed(rel: str) -> bool:
+    """Only the phone folders you chose ([devices] phone_folders) come in on their own; files you picked or
+    shared by hand arrive under Uploads/. Anything else (Documents, Music: notes apps keep files there) is refused."""
+    first = re.split(r"[\\/]+", (rel or "").strip("/\\"))
+    allowed = [f.strip("/").lower() for f in cfg()["devices"]["phone_folders"]] + ["uploads"]
+    path = "/".join(first).lower()
+    return any(path == a or path.startswith(a + "/") for a in allowed)
+
+
 def upload_needed(device: str, files: list[dict]) -> list[str]:
-    """Of the files the phone offers ({rel, size}), the ones not here yet at that size."""
+    """Of the files the phone offers ({rel, size}), the ones allowed and not here yet at that size."""
     need = []
     for f in files:
+        if not upload_allowed(f.get("rel", "")):
+            continue
         try:
             p = _upload_target(device, f["rel"])
         except ValueError:
@@ -347,6 +358,8 @@ def upload_needed(device: str, files: list[dict]) -> list[str]:
 def receive_upload(device: str, rel: str, size: int, mtime_ms: int | None, stream) -> str:
     """Write one uploaded file: into .part first, size-checked, then put in place. Never writes over a different
     file of the same name: that one keeps its place and the new one gets ' (2)'."""
+    if not upload_allowed(rel):
+        raise ValueError(f"not a folder this computer takes from phones: {rel}")
     dst = _upload_target(device, rel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if _have(dst, size):

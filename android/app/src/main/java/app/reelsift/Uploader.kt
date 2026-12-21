@@ -60,6 +60,17 @@ class Uploader(private val server: Server, private val cr: ContentResolver, priv
             setRequestProperty("Cookie", "rk=${server.key}")
         }
 
+    /** The phone folders the computer takes on their own (its [devices] phone_folders). Never Documents or Music. */
+    fun folders(): List<String> {
+        val body = JSONObject().put("device", device).put("files", JSONArray()).toString().toByteArray()
+        val con = open("/api/upload/have", "POST")
+        con.doOutput = true; con.setRequestProperty("Content-Type", "application/json"); con.setFixedLengthStreamingMode(body.size)
+        con.outputStream.use { it.write(body) }
+        if (con.responseCode != 200) throw IllegalStateException("computer said ${con.responseCode}")
+        val arr = JSONObject(con.inputStream.bufferedReader().readText()).optJSONArray("folders") ?: JSONArray()
+        return (0 until arr.length()).map { arr.getString(it) }
+    }
+
     /** Which of these the computer does not have yet. */
     fun needed(items: List<Item>): List<Item> {
         val need = HashSet<String>()

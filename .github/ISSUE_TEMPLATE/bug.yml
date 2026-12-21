@@ -1,0 +1,104 @@
+name: Bug report
+description: Something does not work the way it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. The more of this you fill in, the faster it can be fixed.
+        **Never paste personal data**: no names of people, home network paths, keys or phone serial numbers. This repo is public.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - The computer tool (reelsift command)
+        - The review page (in a browser)
+        - The phone app
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: One or two sentences. Include the exact error message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Run `reelsift scan`
+        2. Open the review page on the phone
+        3. Tap People
+        4. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often?
+      options:
+        - Every time
+        - Sometimes
+        - Once
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Reelsift version
+      description: The first line of `reelsift doctor`, for example `reelsift 1.0.0, Python 3.12.4`.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Phone app version
+      description: In the app, Settings > About. Leave empty if the phone app is not involved.
+  - type: input
+    id: os
+    attributes:
+      label: Computer
+      description: Operating system and version, for example Windows 11 24H2, macOS 15.2, Ubuntu 24.04.
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone
+      description: Model and Android version, for example Pixel 8, Android 16. Leave empty if no phone is involved.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `reelsift doctor`
+      description: Paste it as it is.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: |
+        The terminal output around the problem. Scan, compress and import write to `~/.reelsift/reelsift.log`: paste the last 50 lines.
+        Phone app crash: `adb logcat -d | grep -i reelsift`.
+      render: text
+  - type: textarea
+    id: size
+    attributes:
+      label: Library size and settings
+      description: Roughly how many files, and any settings you changed in reelsift.toml (paths left out).
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, what you already tried, when it started (after an update?).

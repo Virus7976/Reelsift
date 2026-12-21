@@ -1,7 +1,9 @@
 package app.reelsift
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LinkTest {
@@ -43,5 +45,23 @@ class LinkTest {
     @Test fun hello() {
         assertEquals("DESKTOP-1" to "1.0.0", Link.hello("""{"app": "reelsift", "version": "1.0.0", "name": "DESKTOP-1"}"""))
         assertNull(Link.hello("""{"app": "something-else"}"""))
+    }
+
+    @Test fun mediaFolder() {
+        assertEquals("DCIM/Camera/", Link.mediaFolder("DCIM/Camera/"))
+        assertEquals("DCIM/Camera/", Link.mediaFolder("/storage/emulated/0/DCIM/Camera/a.jpg"))
+        assertEquals("DCIM/", Link.mediaFolder("/storage/1A2B-3C4D/DCIM/a.jpg"))
+        assertEquals("Pictures/Pictures/", Link.mediaFolder("Pictures/../Pictures"))   // ".." is dropped, never followed
+        assertEquals("", Link.mediaFolder(null))
+    }
+
+    @Test fun onlyChosenFolders() {
+        val f = listOf("DCIM", "Pictures", "Android/media/com.whatsapp/WhatsApp/Media")
+        assertTrue(Link.inFolders("DCIM/Camera/a.jpg", f))
+        assertTrue(Link.inFolders("dcim/a.jpg", f))
+        assertTrue(Link.inFolders("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/x.mp4", f))
+        assertFalse(Link.inFolders("Documents/Vault/Attachments/a.jpg", f))   // notes apps: never
+        assertFalse(Link.inFolders("DCIMX/a.jpg", f))                        // a prefix is not a folder
+        assertFalse(Link.inFolders("a.png", f))
     }
 }

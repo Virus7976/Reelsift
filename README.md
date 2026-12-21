@@ -190,6 +190,7 @@ reelsift tidy --undo         # changed your mind: everything goes back
 | Android phone, USB | Turn on USB debugging, plug in, tap **Allow**. Needs `adb` (`winget install Google.PlatformTools` · `brew install android-platform-tools` · `apt install adb`) |
 | Android phone, Wi-Fi | **Wireless debugging** on the phone. Once: `reelsift import --pair HOST:PORT CODE`. Then `reelsift import --connect HOST:PORT` |
 | SD card, drone, action camera | Anything mounted with a `DCIM` folder is found by itself |
+| Android phone, the app | **Upload** in the Reelsift app (or **Share** to Reelsift from your gallery) sends photos and videos over Wi-Fi while `reelsift review --phone` runs. **Send everything new** skips what your computer already has |
 | Anything else | `reelsift import --from "E:/Old phone" --name "Old phone"` |
 
 `reelsift import --list` shows what it finds and what was imported. Which phone folders are copied is `[devices] phone_folders`.

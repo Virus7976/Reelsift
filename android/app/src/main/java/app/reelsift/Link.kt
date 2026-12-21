@@ -57,4 +57,24 @@ object Link {
         if (field("app") != "reelsift") return null
         return (field("name") ?: "") to (field("version") ?: "")
     }
+
+    /**
+     * The folder a phone file sits in, as a path ending in "/": "DCIM/Camera/" from MediaStore's
+     * RELATIVE_PATH, or from an old full path like "/storage/emulated/0/DCIM/Camera/x.jpg".
+     */
+    fun mediaFolder(raw: String?): String {
+        var p = (raw ?: "").replace('\\', '/')
+        if (p.startsWith("/")) {
+            p = p.substringBeforeLast('/', "")
+            p = Regex("^/storage/(emulated/\\d+|[^/]+)/?").replace(p, "").let { if (it.startsWith("/")) it.drop(1) else it }
+        }
+        p = p.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/")
+        return if (p.isEmpty()) "" else "$p/"
+    }
+
+    /** True when [rel] ("DCIM/Camera/a.jpg") sits in one of [folders] ("DCIM", "Android/media/x"), any case. */
+    fun inFolders(rel: String, folders: List<String>): Boolean {
+        val r = rel.trim('/').lowercase()
+        return folders.map { it.trim('/').lowercase() }.any { it.isNotEmpty() && (r == it || r.startsWith("$it/")) }
+    }
 }

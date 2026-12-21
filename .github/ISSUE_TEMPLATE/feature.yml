@@ -1,0 +1,52 @@
+name: Feature request
+description: Something Reelsift should do, or do better.
+labels: ["feature"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never paste personal data**: no names of people, home network paths, keys or serial numbers. This repo is public."
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      multiple: true
+      options:
+        - The computer tool (reelsift command)
+        - The review page
+        - The phone app
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What should it do?
+      description: Describe it from the user's side. What do you tap or type, and what happens?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: The problem it solves, or what you do by hand today.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How anyone can check it works. A short list.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: never
+    attributes:
+      label: Must never
+      description: Lines it must not cross, for example "never deletes a file" or "never sends anything off the home network".
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Sketches, screenshots, similar tools, settings it may need.

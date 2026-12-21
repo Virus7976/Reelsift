@@ -133,3 +133,35 @@ def test_metadata_written_into_the_file(lib, tmp_path):
     out = json.loads(subprocess.run([find_tool("exiftool"), "-j", "-XMP:all", p], capture_output=True).stdout)[0]
     assert out["PersonInImage"] == ["Alex", "Zoë"] and out["Title"] == "Hockey"
     assert "Said: Go Alex go" in out["Description"] and "\n" not in out["Description"]
+
+
+def test_phone_app_upload(lib, monkeypatch):
+    """The phone app sends files over Wi-Fi: they land in the import folder, are never written over, and stay put."""
+    import io
+    from reelsift import devices
+    imp = lib / "imports"
+    monkeypatch.setitem(config.cfg()["devices"], "import_to", str(imp))
+    files = [{"rel": "DCIM/Camera/a.mp4", "size": 5}, {"rel": "DCIM/Camera/b.jpg", "size": 3}]
+    assert devices.upload_needed("My phone", files) == ["DCIM/Camera/a.mp4", "DCIM/Camera/b.jpg"]
+    out = devices.receive_upload("My phone", "DCIM/Camera/a.mp4", 5, 1_700_000_000_000, io.BytesIO(b"hello"))
+    assert open(out, "rb").read() == b"hello" and abs(os.path.getmtime(out) - 1_700_000_000) < 2
+    assert devices.upload_needed("My phone", files) == ["DCIM/Camera/b.jpg"]
+    # same name, other file: the first keeps its place, the new one gets " (2)", and is then known as here
+    out2 = devices.receive_upload("My phone", "DCIM/Camera/a.mp4", 3, None, io.BytesIO(b"new"))
+    assert out2.endswith("a (2).mp4") and open(out, "rb").read() == b"hello"
+    assert devices.upload_needed("My phone", [{"rel": "DCIM/Camera/a.mp4", "size": 3}]) == []
+    # a cut-off upload leaves nothing behind
+    with pytest.raises(IOError):
+        devices.receive_upload("My phone", "DCIM/c.mp4", 10, None, io.BytesIO(b"short"))
+    assert not any(n.startswith("c.mp4") for n in os.listdir(imp / "My phone" / "DCIM"))
+    # only the chosen phone folders come in: never Documents or Music, where notes apps keep their files
+    assert devices.upload_needed("My phone", [{"rel": "Documents/Vault/Attachments/x.jpg", "size": 1},
+                                              {"rel": "Music/a.mp3", "size": 1}, {"rel": "Uploads/picked.jpg", "size": 1}]) == ["Uploads/picked.jpg"]
+    with pytest.raises(ValueError):
+        devices.receive_upload("My phone", "Documents/Vault/x.jpg", 1, None, io.BytesIO(b"x"))
+    # a path can never climb out of the phone's folder
+    p = devices.receive_upload("My phone", "DCIM/../../evil.txt", 1, None, io.BytesIO(b"x"))
+    assert os.path.realpath(p).startswith(os.path.realpath(imp / "My phone"))
+    # a phone also imported over USB keeps one folder: "Pixel-8" from the app finds "Pixel 8 4F2QA" from adb
+    (imp / "Pixel 8 4F2QA").mkdir()
+    assert "Pixel 8 4F2QA" in devices.receive_upload("Pixel-8", "DCIM/y.jpg", 1, None, io.BytesIO(b"y"))

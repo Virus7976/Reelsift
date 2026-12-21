@@ -884,6 +884,9 @@ class H(BaseHTTPRequestHandler):
                     if gid not in DATA.decided and ((side == "keep" and g["p"] >= R["sure_keep"]) or (side == "delete" and g["p"] <= R["sure_delete"])):
                         decide(gid, side, source="model"); n += 1
                 export_csv(); return self.send(200, {"n": n, "summary": summary()})
+            if u == "/api/upload/have":
+                from . import devices
+                return self.send(200, {"need": devices.upload_needed(body.get("device", ""), body.get("files", []))})
             if u == "/api/person_name":
                 from . import names
                 names.set_name(int(body["id"]), body.get("name")); return self.send(200, {"ok": True})
@@ -895,6 +898,26 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             return self.send(500, {"error": f"{type(e).__name__}: {e}"})
         self.send(404, {})
+
+
+def _do_put(self):
+    """The phone app uploads one file per PUT /api/upload?device=..&rel=..&mtime=.. (body = the file)."""
+    if not self.allowed(): return self.send(403, {})
+    u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+    if u.path != "/api/upload":
+        return self.send(404, {})
+    try:
+        from . import devices
+        size = int(self.headers.get("Content-Length", -1))
+        if size < 0:
+            return self.send(411, {"error": "Content-Length needed"})
+        dst = devices.receive_upload(q.get("device", ""), q.get("rel", ""), size, int(q["mtime"]) if q.get("mtime") else None, self.rfile)
+        return self.send(200, {"ok": True, "saved": os.path.basename(dst)})
+    except Exception as e:
+        return self.send(500, {"error": f"{type(e).__name__}: {e}"})
+
+
+H.do_PUT = _do_put
 
 
 def phone_key():

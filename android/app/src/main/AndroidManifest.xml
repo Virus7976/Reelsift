@@ -3,6 +3,12 @@
 
     <!-- Only to reach your own computer on your own Wi-Fi. No analytics, no accounts, no internet services. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only for Upload: "Send everything new" reads your photos and videos to send them to your own computer. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Keeps the place a photo was taken in the copy your computer gets. -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <application
         android:allowBackup="false"
@@ -35,6 +41,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="reelsift" />
+            </intent-filter>
+            <!-- Share photos or videos from any app to Reelsift: they go to your computer. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>

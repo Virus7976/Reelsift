@@ -291,3 +291,95 @@ def run(source: str | None = None, name: str | None = None, only: str | None = N
         return 1
     log("import done. Next: reelsift scan")
     return 0 if ok else 3
+
+
+# ---------------------------------------------------------------- uploads from the phone app
+def _device_folder(device: str) -> str:
+    """The import folder for a phone that uploads from the app. A phone also imported over USB gets the same
+    folder ("Pixel-8" from the app finds "Pixel 8 4F2QA" from adb), so its files stay together."""
+    root = import_root(); name = safe_name(device or "Phone")
+    if not os.path.isdir(os.path.join(root, name)) and os.path.isdir(root):
+        want = name.replace("-", " ").lower() + " "
+        same = [d for d in os.listdir(root) if d.replace("-", " ").lower().startswith(want) and os.path.isdir(os.path.join(root, d))]
+        if len(same) == 1:
+            return os.path.join(root, same[0])
+    return os.path.join(root, name)
+
+
+def _upload_target(device: str, rel: str) -> str:
+    """Where an uploaded file goes: the import folder, one folder per device, the phone's own layout below it.
+    The path can never leave that device's folder."""
+    base = os.path.realpath(_device_folder(device))
+    parts = [safe_name(p) for p in re.split(r"[\\/]+", rel or "") if p not in ("", ".", "..")]
+    if not parts:
+        raise ValueError("empty file name")
+    dst = os.path.realpath(os.path.join(base, *parts))
+    if not dst.startswith(base + os.sep):
+        raise ValueError("bad file name")
+    return dst
+
+
+def _have(dst: str, size: int) -> bool:
+    """Is this file here already at this size, under its own name or a ' (2)' name given on a clash?"""
+    if os.path.isfile(dst) and os.path.getsize(dst) == size:
+        return True
+    b, e = os.path.splitext(dst); n = 2
+    while os.path.exists(f"{b} ({n}){e}"):
+        if os.path.getsize(f"{b} ({n}){e}") == size:
+            return True
+        n += 1
+    return False
+
+
+def upload_needed(device: str, files: list[dict]) -> list[str]:
+    """Of the files the phone offers ({rel, size}), the ones not here yet at that size."""
+    need = []
+    for f in files:
+        try:
+            p = _upload_target(device, f["rel"])
+        except ValueError:
+            continue
+        if not _have(p, int(f["size"])):
+            need.append(f["rel"])
+    return need
+
+
+def receive_upload(device: str, rel: str, size: int, mtime_ms: int | None, stream) -> str:
+    """Write one uploaded file: into .part first, size-checked, then put in place. Never writes over a different
+    file of the same name: that one keeps its place and the new one gets ' (2)'."""
+    dst = _upload_target(device, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if _have(dst, size):
+        while size > 0:   # already here: drain the body so the connection stays usable
+            chunk = stream.read(min(1 << 20, size))
+            if not chunk:
+                break
+            size -= len(chunk)
+        return dst
+    part = dst + ".part"
+    got = 0
+    try:
+        with open(part, "wb") as f:
+            while got < size:
+                chunk = stream.read(min(1 << 20, size - got))
+                if not chunk:
+                    break
+                f.write(chunk); got += len(chunk)
+        if got != size:
+            raise IOError(f"upload cut short: {got} of {size} bytes")
+        if mtime_ms:
+            os.utime(part, (mtime_ms / 1000, mtime_ms / 1000))
+        final = dst; n = 2
+        b, e = os.path.splitext(dst)
+        while os.path.exists(final):
+            final = f"{b} ({n}){e}"; n += 1
+        os.replace(part, final)
+        folder = _device_folder(device)
+        m = _manifest(folder)
+        m.update(device=device, kind="app upload", last_import=now(), failed=[])
+        m["files"] = int(m.get("files", 0)) + 1; m["bytes"] = int(m.get("bytes", 0)) + size
+        _save_manifest(folder, m)
+        return final
+    finally:
+        if os.path.exists(part):
+            os.remove(part)

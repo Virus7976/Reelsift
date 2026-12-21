@@ -44,4 +44,12 @@ class LinkTest {
         assertEquals("DESKTOP-1" to "1.0.0", Link.hello("""{"app": "reelsift", "version": "1.0.0", "name": "DESKTOP-1"}"""))
         assertNull(Link.hello("""{"app": "something-else"}"""))
     }
+
+    @Test fun mediaFolder() {
+        assertEquals("DCIM/Camera/", Link.mediaFolder("DCIM/Camera/"))
+        assertEquals("DCIM/Camera/", Link.mediaFolder("/storage/emulated/0/DCIM/Camera/a.jpg"))
+        assertEquals("DCIM/", Link.mediaFolder("/storage/1A2B-3C4D/DCIM/a.jpg"))
+        assertEquals("Pictures/Pictures/", Link.mediaFolder("Pictures/../Pictures"))   // ".." is dropped, never followed
+        assertEquals("", Link.mediaFolder(null))
+    }
 }

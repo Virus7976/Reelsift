@@ -170,12 +170,12 @@ def walk(root: str, skip: set[str], errors: list[int]):
 
 def scan(side: str = "src") -> None:
     """side 'src' = your sources, 'arc' = the archive."""
-    from .config import expand
+    from .config import expand, sources
     lib = cfg()["library"]
-    roots = [expand(r) for r in (lib["sources"] if side == "src" else lib["archive"])]
+    roots = [expand(r) for r in (sources() if side == "src" else lib["archive"])]
     if not roots:
         if side == "src":
-            raise SystemExit("No sources set. Add folders to [library] sources in reelsift.toml (reelsift init).")
+            raise SystemExit("No sources set. Add folders to [library] sources in reelsift.toml (reelsift init), or import a device: reelsift import")
         return
     skip = {s.lower() for s in cfg()["scan"]["skip_dirs"]}
     con = db()

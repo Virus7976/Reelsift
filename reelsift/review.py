@@ -797,6 +797,12 @@ class H(BaseHTTPRequestHandler):
                     return self.send(404, {})
                 c = make_clip(p, q["key"], float(q["a"]), float(q["b"]))
                 return self.stream(c) if c else self.send(500, {"error": "could not make a preview (is ffmpeg installed?)"})
+            if u.path == "/people":
+                with open(os.path.join(WEB, "people.html"), "rb") as f:
+                    return self.send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/api/people":
+                from . import names
+                return self.send(200, names.listing(int(q.get("min_files", 1))))
             if u.path == "/api/summary": return self.send(200, summary())
             if u.path == "/api/queue": return self.send(200, queue(q.get("mode", "uncertain"), int(q.get("offset", 0)), int(q.get("limit", 20))))
             if u.path == "/api/group": return self.send(200, group_files(q["id"]))
@@ -878,6 +884,12 @@ class H(BaseHTTPRequestHandler):
                     if gid not in DATA.decided and ((side == "keep" and g["p"] >= R["sure_keep"]) or (side == "delete" and g["p"] <= R["sure_delete"])):
                         decide(gid, side, source="model"); n += 1
                 export_csv(); return self.send(200, {"n": n, "summary": summary()})
+            if u == "/api/person_name":
+                from . import names
+                names.set_name(int(body["id"]), body.get("name")); return self.send(200, {"ok": True})
+            if u == "/api/face_not":
+                from . import names
+                names.not_this(int(body["face"])); return self.send(200, {"ok": True})
             if u == "/api/reload":
                 DATA = Data(); GOOD_CACHE.clear(); REEL_CACHE.clear(); return self.send(200, summary())
         except Exception as e:

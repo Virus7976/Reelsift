@@ -81,7 +81,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
 .first-tip button{margin-top:10px;height:54px;border-radius:16px;background:#fff;color:#000;font-weight:700}
 </style></head>
 <body>
-<div id="top"><div id="tabs"><button data-m="rep" class="on">Repeats</button><button data-m="fold">Folders</button><button data-m="days">Memories</button></div><div id="stat"></div></div>
+<div id="top"><div id="tabs"><button data-m="rep" class="on">Repeats</button><button data-m="fold">Folders</button><button data-m="days">Memories</button><button onclick="location.href='/people'">People</button></div><div id="stat"></div></div>
 <div id="feed"></div>
 <div id="toast"><span id="tmsg"></span><button id="tundo">Undo</button></div>
 <script>
@@ -243,7 +243,7 @@ async function more(){
 function setMode(m){ mode=m; items=[]; total=0; decidedHere=0; active=null; document.querySelectorAll('video').forEach(v=>{v.pause();v.removeAttribute('src');v.load()});
   feed.innerHTML=''; feed.scrollTop=0; document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.m===(m==='auto'?'rep':m)));
   api('/api/summary').then(stat).catch(()=>{}); more()}
-document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
+document.querySelectorAll('#tabs button[data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)active._pause&&active._pause()});
 if(!localStorage.tipSeen){const t=document.createElement('div'); t.className='first-tip'; t.innerHTML=`<b>Quick review</b>
   <div class="row"><span>↕</span>Swipe up for the next one (nothing is decided by skipping)</div>

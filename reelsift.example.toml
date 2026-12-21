@@ -8,6 +8,14 @@ sources = []                       # folders to sort; only ever read
 archive = []                       # where good copies already live (NAS, backup drive); only ever read
 workdir = "~/.reelsift"            # index, thumbnails, previews, your choices, logs
 
+[devices]
+# `reelsift import` copies phones (ADB, USB or Wi-Fi), camera cards, drones and action cameras here, one folder per
+# device. Nothing on the device is changed. The folder is scanned like a source.
+import_to = "~/Reelsift/Imports"
+scan_imports = true
+phone_folders = ["DCIM", "Pictures", "Movies", "Recordings", "Download", "Android/media/com.whatsapp/WhatsApp/Media"]
+card_folders = ["DCIM", "PRIVATE"]
+
 [scan]
 skip_dirs = ["$recycle.bin", "system volume information", "@recently-snapshot", "@recycle", ".@__thumb", "@eadir",
              ".streams", ".trash", ".trashes", ".spotlight-v100", ".fseventsd", "lost+found", "node_modules",
@@ -86,3 +94,24 @@ pause_processes = []               # more program names (or path parts) that sho
 resume_after_sec = 180
 keep_awake = true
 recheck_minutes = 10
+photos = "copy"                    # copy: photos you keep are filed as they are, never shrunk | skip
+merge_brackets = false             # bracketed shots (drone AEB) become one 16-bit HDR TIFF
+name_max_people = 3                # {people} lists this many names, then "-and-more"
+write_metadata = true              # title, description, people, speech ... into each file (needs ExifTool)
+# name can also use {subject} {what} (reelsift describe), {people} (names you gave), {take} (1, 2 ... if taken).
+# Example: name = "{yyyy}/{yyyy}-{mm}/{date}_{subject}_{people}_{what}_v{take}"
+
+[people]
+known = "~/Reelsift/People"        # one folder per person with a few photos; matching groups are named for you
+guess_at = 0.40                    # offer a name from this similarity ...
+margin = 0.08                      # ... when no one else is this close
+sure_at = 0.50                     # name the group outright from here
+
+[describe]
+enabled = false                    # true: names using {subject} / {what} wait for `reelsift describe`
+speech = true                      # speech to text (pip install "reelsift[describe]")
+whisper_model = "small"            # tiny | base | small | medium | large-v3
+whisper_device = "cpu"             # cpu | cuda
+language = ""                      # empty: detect
+model = "qwen3.5:4b"               # any Ollama vision model (https://ollama.com)
+ollama_url = "http://localhost:11434"

@@ -49,6 +49,7 @@ td img{height:44px;border-radius:3px}.tl{width:220px;height:22px;cursor:pointer;
     <button data-m="sure">Model is sure</button>
     <button data-m="bulk">Bulk approvals</button>
     <button data-m="decided">Decided</button>
+    <button onclick="location.href='/people'">People</button>
   </nav>
 </header>
 <main id="main"></main>
@@ -302,7 +303,7 @@ async function sure(){
     if(!confirm(`Accept the model's “${s}” for ${n} groups (${GB(a[s][1])})?${s=='delete'?'\nNothing is deleted now; this is recorded for the final approval.':''}`))return;
     const r=await api('/api/accept_auto',{side:s});S=r.summary;head();sure()});
 }
-document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>load(b.dataset.m));
+document.querySelectorAll('#nav button[data-m]').forEach(b=>b.onclick=()=>load(b.dataset.m));
 document.addEventListener('keydown',e=>{
   if(e.target.tagName=='SELECT'||e.target.tagName=='INPUT')return;
   if(e.key=='Escape'){$('#mclose').click();return}

@@ -24,6 +24,17 @@ DEFAULTS: dict = {
         # Where the index, thumbnails, previews and your choices are kept.
         "workdir": "~/.reelsift",
     },
+    "devices": {
+        # `reelsift import` copies phones, cards and cameras here, one folder per device. It is a source
+        # automatically (set scan_imports = false to stop that).
+        "import_to": "~/Reelsift/Imports",
+        "scan_imports": True,
+        # Android: folders under the phone's storage to copy (through ADB).
+        "phone_folders": ["DCIM", "Pictures", "Movies", "Recordings", "Download",
+                          "Android/media/com.whatsapp/WhatsApp/Media"],
+        # Camera cards, drones, action cameras: folders at the top of the card to copy.
+        "card_folders": ["DCIM", "PRIVATE"],
+    },
     "scan": {
         "skip_dirs": ["$recycle.bin", "system volume information", "@recently-snapshot", "@recycle",
                       ".@__thumb", "@eadir", ".streams", ".trash", ".trashes", ".spotlight-v100",
@@ -101,6 +112,28 @@ DEFAULTS: dict = {
         "resume_after_sec": 180,
         "keep_awake": True,
         "recheck_minutes": 10,
+        "photos": "copy",          # copy: photos you keep are filed as they are (never shrunk) | skip
+        "merge_brackets": False,   # merge bracketed shots (drone AEB) into one 16-bit HDR TIFF
+        "name_max_people": 3,      # {people} lists this many names, then "-and-more"
+        "write_metadata": True,    # title, description, people, speech ... into each file (needs ExifTool)
+    },
+    "people": {
+        # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.
+        # `reelsift people --from-digikam DB` fills it from digiKam.
+        "known": "~/Reelsift/People",
+        "guess_at": 0.40,          # a group is offered this name from here ...
+        "margin": 0.08,            # ... if no other person is this close
+        "sure_at": 0.50,           # and named outright from here
+    },
+    "describe": {
+        # `reelsift describe`: speech to text, and a local vision model (Ollama) for what is happening.
+        "enabled": False,          # true: names that use {subject} / {what} wait for it
+        "speech": True,
+        "whisper_model": "small",  # tiny | base | small | medium | large-v3
+        "whisper_device": "cpu",   # cpu | cuda
+        "language": "",            # empty: detect it
+        "model": "qwen3.5:4b",     # any Ollama vision model
+        "ollama_url": "http://localhost:11434",
     },
 }
 
@@ -157,6 +190,16 @@ def set_for_tests(over: dict) -> dict:
     _CFG = _merge(DEFAULTS, over)
     _CFG["library"]["workdir"] = expand(_CFG["library"]["workdir"])
     return _CFG
+
+
+def sources() -> list[str]:
+    """Your sources, plus the device import folder once something has been imported."""
+    c = cfg()
+    out = list(c["library"]["sources"])
+    imp = expand(c["devices"]["import_to"])
+    if c["devices"]["scan_imports"] and os.path.isdir(imp) and imp not in [expand(s) for s in out]:
+        out.append(imp)
+    return out
 
 
 def expand(p: str) -> str:

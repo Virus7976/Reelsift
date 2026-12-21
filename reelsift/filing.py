@@ -127,6 +127,21 @@ def meta_record(job: dict, out_path: str) -> dict:
     return rec
 
 
+def embedded(rec: dict) -> dict:
+    """The record as written into the file itself. Original paths follow `original_note` (by default only the file
+    name: full paths leak folder and user names into every copy you share); the staging path is left out."""
+    mode = cfg()["compress"]["original_note"]
+    out = {k: v for k, v in rec.items() if k != "file"}
+    if mode == "none":
+        out.pop("original", None); out.pop("merged_from", None)
+    elif mode == "name":
+        if out.get("original"):
+            out["original"] = os.path.basename(out["original"])
+        if out.get("merged_from"):
+            out["merged_from"] = [os.path.basename(m) for m in out["merged_from"]]
+    return out
+
+
 def write_metadata(path: str, rec: dict) -> bool:
     """XMP inside the file (or a .xmp sidecar where the format cannot hold it). Needs ExifTool; skipped without it."""
     if not cfg()["compress"]["write_metadata"]:
@@ -148,7 +163,9 @@ def write_metadata(path: str, rec: dict) -> bool:
     for p in rec.get("people", []):
         tags += [f"-XMP-iptcExt:PersonInImage+={one(p)}", f"-XMP-digiKam:TagsList+=People/{one(p)}",
                  f"-XMP-lr:HierarchicalSubject+=People|{one(p)}"]
-    tags.append(f"-XMP-dc:Source={one(rec['original'])}")
+    rec = embedded(rec)
+    if rec.get("original"):
+        tags.append(f"-XMP-dc:Source={one(rec['original'])}")
     if rec.get("what"):
         tags.append(f"-XMP-photoshop:Headline={one(rec['what'])}")
     # Everything as one JSON value too, for programs that want it all from one field.

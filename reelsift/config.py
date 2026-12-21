@@ -98,13 +98,19 @@ DEFAULTS: dict = {
         "staging_max_gb": 150,
         "name": "{yyyy}/{yyyy}-{mm}/{date}_{stem}",
         "video_codec": "libx265",  # libx265 | libx264 | libsvtav1 | hevc_nvenc | ...
-        "crf": 24,
+        "crf": 24,                 # quality for software encoders (x265, x264, SVT-AV1)
+        "hw_crf": 28,              # quality for hardware encoders (NVENC, Quick Sync, AMF, VideoToolbox): they need a higher number for the same size
         "preset": "medium",
         "extra_video_args": ["-profile:v", "main", "-x265-params", "log-level=error"],
         "max_long_side": 1920,
         "max_short_side": 1080,
-        "audio_codec": "aac",
-        "audio_bitrate": "128k",
+        "audio_codec": "aac",          # used when a track can't be copied (or audio_copy = false)
+        "audio_bitrate": "128k",       # for stereo; surround gets the same per pair of channels
+        "audio_copy": True,            # copy audio tracks the .mp4 can hold (AAC, MP3, AC-3, ALAC, Opus): no quality lost
+        "audio_channels": 0,           # 0 = keep every channel; 2 = mix down to stereo
+        "ten_bit": "keep",             # 10-bit / HDR video: keep (stay 10-bit with its colour info) | copy (as it is) | 8bit
+        "copy_if_already": ["hevc", "av1", "vp9"],   # already in an efficient format and small enough: copy, don't re-encode
+        "original_note": "name",       # where a file came from, in its comment and XMP tags: name (file name) | path (full path) | none
         "copy_if_ratio_above": 0.95,   # compressing didn't help: copy the original as it is
         "priority": "below_normal",    # below_normal | idle | normal
         "pause_for_games": True,
@@ -228,7 +234,8 @@ port = 8770
 [compress]
 output = "~/Reelsift/Kept"
 video_codec = "libx265"
-crf = 24
+crf = 24                # quality for x265 / x264 / SVT-AV1 (lower = better, bigger)
+hw_crf = 28             # quality for hevc_nvenc / hevc_qsv / hevc_amf / hevc_videotoolbox
 preset = "medium"
 max_long_side = 1920
 max_short_side = 1080

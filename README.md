@@ -330,10 +330,14 @@ No app? The same link works in any phone browser. The app adds discovery, rememb
 
 | | Default | Setting |
 |---|---|---|
-| Video | x265 (HEVC), CRF 24, `medium` | `video_codec`, `crf`, `preset`, `extra_video_args` |
+| Video | x265 (HEVC), CRF 24, `medium`; hardware encoders use 28 | `video_codec`, `crf`, `hw_crf`, `preset`, `extra_video_args` |
 | Size | Scaled down to fit 1920 × 1080; never scaled up | `max_long_side`, `max_short_side` |
-| Audio | AAC 128 kbps | `audio_codec`, `audio_bitrate` |
+| 10-bit and HDR | Stay 10-bit, with their colour information (HDR10, HLG, iPhone) | `ten_bit` |
+| Audio | Every track and every channel kept; copied when the .mp4 can hold it, otherwise AAC | `audio_copy`, `audio_channels`, `audio_codec`, `audio_bitrate` |
+| Extra tracks | GoPro telemetry and timecode kept when the .mp4 can hold them | |
+| Metadata | Dates, place and camera tags kept; the comment says which file it came from | `original_note` |
 | Name | `2024/2024-07/2024-07-14_GX010042.mp4` | `name`: `{yyyy}` `{mm}` `{dd}` `{date}` `{stem}` |
+| Already compressed | HEVC, AV1 or VP9 that is already small enough is copied, never re-encoded | `copy_if_already` |
 | Not worth it | If the result is over 95 % of the original, the original is copied instead | `copy_if_ratio_above` |
 
 It is built to run unattended for days:
@@ -342,7 +346,7 @@ It is built to run unattended for days:
 - **Polite.** Runs at below-normal priority, pauses while a game is running (Steam, Epic, Riot, Minecraft and more, plus your own `pause_processes`), and resumes 3 minutes after the game closes.
 - **Resumable.** Stop it any time. Partial files are cleaned up, and nothing is ever written over an original.
 - **Starts itself:** `reelsift autostart on` runs it at log-in (Windows Startup, a macOS LaunchAgent, or a systemd user service).
-- **Hardware encoders:** set `video_codec = "hevc_nvenc"`, `"hevc_qsv"`, `"hevc_amf"` or `"hevc_videotoolbox"`. Quality then uses the right flag for that encoder.
+- **Hardware encoders:** set `video_codec = "hevc_nvenc"`, `"hevc_qsv"`, `"hevc_amf"` or `"hevc_videotoolbox"`. Quality then comes from `hw_crf` (default 28), passed with the right flag for that encoder. NVENC also gets adaptive quantisation and look-ahead.
 
 Something different? `video_codec = "libsvtav1"` and `crf = 32` give you AV1. `max_long_side = 3840` keeps 4K. `preset = "slow"` gives smaller files.
 
@@ -445,11 +449,17 @@ reason  = "Camera raw: decide by hand"
 | `staging_max_gb` | `150` | Pause encoding above this |
 | `name` | `{yyyy}/{yyyy}-{mm}/{date}_{stem}` | Folder and file name template |
 | `video_codec` | `libx265` | Any ffmpeg video encoder |
-| `crf` | `24` | Quality (lower = better, bigger) |
+| `crf` | `24` | Quality for software encoders (lower = better, bigger) |
+| `hw_crf` | `28` | Quality for hardware encoders (NVENC, Quick Sync, AMF, VideoToolbox) |
 | `preset` | `medium` | Encoder speed / size trade-off |
 | `extra_video_args` | x265 profile + quiet log | Passed to ffmpeg as-is (x265 only) |
 | `max_long_side` / `max_short_side` | `1920` / `1080` | Fit within; never upscaled |
-| `audio_codec` / `audio_bitrate` | `aac` / `128k` | |
+| `audio_codec` / `audio_bitrate` | `aac` / `128k` | For audio that has to be re-encoded; surround gets more |
+| `audio_copy` | `true` | Copy audio the .mp4 can hold, untouched |
+| `audio_channels` | `0` | `0` keeps every channel; `2` mixes down to stereo |
+| `ten_bit` | `keep` | 10-bit / HDR: `keep` (10-bit, colour kept) · `copy` (as it is) · `8bit` |
+| `copy_if_already` | `["hevc", "av1", "vp9"]` | Already efficient and small enough: copy, don't re-encode |
+| `original_note` | `name` | Where a file came from, in its comment and XMP tags: `name` · `path` (full path) · `none` |
 | `copy_if_ratio_above` | `0.95` | Keep the original when compression barely helps |
 | `priority` | `below_normal` | `below_normal` · `idle` · `normal` |
 | `pause_for_games` | `true` | |
@@ -484,11 +494,20 @@ avoid_words = ["/export", "/lightroom previews", "(1)", "copy"]
 ```toml
 [compress]
 video_codec = "hevc_nvenc"
-crf = 26
+hw_crf = 26
 max_long_side = 3840
 max_short_side = 2160
 output = "//nas/video/Kept"
 ```
+
+**Feeding a photo library that files by month (`2024/2024_07/`), such as an Immich or NAS library:**
+```toml
+[compress]
+video_codec = "hevc_nvenc"
+output = "//nas/photos/inbox"
+name = "{yyyy}/{yyyy}_{mm}/{stem}"
+```
+If something on the NAS files incoming videos itself, point `output` at its drop folder and use `name = "{stem}"`.
 
 **Dashcam: only keep moments with something happening:**
 ```toml

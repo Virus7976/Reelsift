@@ -80,13 +80,19 @@ staging = ""                       # made here first, then copied to output. Emp
 staging_max_gb = 150               # pause encoding above this until the copier catches up
 name = "{yyyy}/{yyyy}-{mm}/{date}_{stem}"   # also {dd}
 video_codec = "libx265"            # libx265 | libx264 | libsvtav1 | hevc_nvenc | hevc_qsv | hevc_amf | hevc_videotoolbox | ...
-crf = 24                           # quality, lower is better (used as the quality number for hardware encoders too)
+crf = 24                           # quality for software encoders (x265, x264, SVT-AV1), lower is better
+hw_crf = 28                        # quality for hardware encoders (NVENC, Quick Sync, AMF, VideoToolbox): same scale, higher number for a similar size
 preset = "medium"
 extra_video_args = ["-profile:v", "main", "-x265-params", "log-level=error"]   # the default is only used with libx265
 max_long_side = 1920               # scaled down to fit; never up
 max_short_side = 1080
-audio_codec = "aac"
-audio_bitrate = "128k"
+audio_codec = "aac"                # for audio that can't be copied (or with audio_copy = false)
+audio_bitrate = "128k"             # for stereo; surround gets the same per pair of channels
+audio_copy = true                  # copy audio the .mp4 can hold (AAC, MP3, AC-3, E-AC-3, ALAC, Opus): no quality lost
+audio_channels = 0                 # 0 = keep every channel and every track; 2 = mix down to stereo
+ten_bit = "keep"                   # 10-bit / HDR (most 4K phone video): keep = stay 10-bit with its colour info | copy = as it is | 8bit
+copy_if_already = ["hevc", "av1", "vp9"]   # already efficient and small enough: copied, never re-encoded
+original_note = "name"             # where a file came from, in its comment and XMP tags: name (file name) | path (full path) | none
 copy_if_ratio_above = 0.95         # compression barely helped: copy the original instead
 priority = "below_normal"          # below_normal | idle | normal
 pause_for_games = true

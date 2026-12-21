@@ -34,7 +34,8 @@ def say(*a):
 
 def settings_tag():
     c = cfg()["compress"]
-    return f"{c['video_codec']} crf{c['crf']} {c['preset']} fit{c['max_long_side']}x{c['max_short_side']} {c['audio_codec']}{c['audio_bitrate']}"
+    return (f"{c['video_codec']} q{quality_for(c['video_codec'])} {c['preset']} fit{c['max_long_side']}x{c['max_short_side']} "
+            f"10bit:{c['ten_bit']} audio:{'copy' if c['audio_copy'] else c['audio_codec']}")
 
 
 def out_root(): return expand(cfg()["compress"]["output"])
@@ -142,6 +143,76 @@ def probe(p):
         return 0.0, False
 
 
+def streams(p) -> dict:
+    """What is inside a file: duration, the first real video stream, every audio stream, and data streams."""
+    r = subprocess.run([find_tool("ffprobe"), "-v", "error", "-show_entries",
+                        "format=duration:stream=index,codec_type,codec_name,codec_tag_string,width,height,pix_fmt,"
+                        "color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic",
+                        "-of", "json", p], capture_output=True, text=True, creationflags=NO_WINDOW)
+    try:
+        j = json.loads(r.stdout)
+    except Exception:
+        j = {}
+    ss = j.get("streams", [])
+    vids = [x for x in ss if x.get("codec_type") == "video" and not (x.get("disposition") or {}).get("attached_pic")]
+    return {"duration": float((j.get("format") or {}).get("duration") or 0), "video": vids[0] if vids else None,
+            "audio": [x for x in ss if x.get("codec_type") == "audio"],
+            "data": [x for x in ss if x.get("codec_type") == "data"]}
+
+
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")   # HDR10 / Dolby Vision base layer, and HLG (iPhone)
+
+
+def is_ten_bit(v: dict | None) -> bool:
+    """10-bit (or more) or HDR video: squeezing it into 8 bits causes banding and washed-out colour."""
+    if not v:
+        return False
+    pf = v.get("pix_fmt") or ""
+    return bool(re.search(r"(p010|p012|p016|10|12|16)(le|be)?$", pf)) or v.get("color_transfer") in HDR_TRANSFERS
+
+
+def family(codec: str) -> str:
+    """hevc_nvenc / libx265 -> hevc, libsvtav1 / av1_nvenc -> av1, libx264 / h264_qsv -> h264."""
+    c = codec.lower()
+    if "265" in c or "hevc" in c:
+        return "hevc"
+    if "av1" in c:
+        return "av1"
+    if "264" in c or "h264" in c:
+        return "h264"
+    return c
+
+
+HARDWARE = ("nvenc", "qsv", "amf", "videotoolbox", "vaapi")
+
+
+def is_hardware(vcodec: str) -> bool:
+    return any(h in vcodec for h in HARDWARE)
+
+
+def needs_resize(v: dict | None) -> bool:
+    c = cfg()["compress"]
+    if not v or not v.get("width") or not v.get("height"):
+        return False
+    w, h = int(v["width"]), int(v["height"])
+    return max(w, h) > int(c["max_long_side"]) or min(w, h) > int(c["max_short_side"])
+
+
+def copy_reason(job, info: dict) -> str | None:
+    """Why this video should be copied as it is instead of compressed, or None to compress it."""
+    c = cfg()["compress"]; v = info.get("video")
+    if job.get("keep"):
+        return None                                     # a trim always needs an encode
+    if v and (v.get("codec_name") or "").lower() in [x.lower() for x in c["copy_if_already"]] and not needs_resize(v):
+        return f"already {v['codec_name']} at {v.get('width')}x{v.get('height')}: compressing again would only lose quality"
+    if is_ten_bit(v):
+        if c["ten_bit"] == "copy":
+            return "10-bit / HDR video, kept as it is (ten_bit = \"copy\")"
+        if c["ten_bit"] == "keep" and family(c["video_codec"]) not in ("hevc", "av1"):
+            return f"10-bit / HDR video and {c['video_codec']} can't keep 10 bits: kept as it is"
+    return None
+
+
 def todo(log_con):
     """What you (or the automatic copy handling) chose to keep, one per recording, not done yet. Your own choices first.
     Videos are compressed; photos are copied as they are; bracketed shots can be merged (see filing.py)."""
@@ -193,11 +264,18 @@ def todo(log_con):
     return out
 
 
+def quality_for(vcodec: str):
+    """`crf` is for software encoders; hardware encoders use `hw_crf`: the same number gives them bigger files."""
+    c = cfg()["compress"]
+    return c["hw_crf"] if is_hardware(vcodec) and c.get("hw_crf") not in (None, "") else c["crf"]
+
+
 def quality_args(vcodec: str, crf) -> list[str]:
     """`crf` means "quality, lower is better" for every encoder; each hardware encoder spells it differently."""
     q = str(crf)
     if "nvenc" in vcodec:
-        return ["-rc", "vbr", "-cq", q, "-b:v", "0"]
+        # adaptive quantisation and look-ahead: clearly better detail at the same size, at almost no speed cost
+        return ["-rc", "vbr", "-cq", q, "-b:v", "0", "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", "32"]
     if "qsv" in vcodec:
         return ["-global_quality", q]
     if "amf" in vcodec:
@@ -232,43 +310,117 @@ def out_path(job):
     return os.path.join(staging(), rel + out_ext(job))
 
 
-def encode(job, dst):
-    c = cfg()["compress"]; src = job["path"]; dur, has_a = probe(src)
-    L, S = int(c["max_long_side"]), int(c["max_short_side"])
-    vf = (f"scale=w='min(iw,if(gt(iw,ih),{L},{S}))':h='min(ih,if(gt(iw,ih),{S},{L}))'"
-          ":force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p")
-    vcodec = c["video_codec"]
-    qual = quality_args(vcodec, c["crf"])
-    # the default extra arguments are x265 ones: only used with libx265 (your own are always used)
+MP4_AUDIO = ("aac", "mp3", "ac3", "eac3", "alac", "opus")   # can be copied into .mp4 as they are
+
+
+def audio_args(info: dict, encode_all: bool) -> list[str]:
+    """Every audio track is kept with all its channels. Copied when the .mp4 can hold it (no quality lost), otherwise
+    re-encoded with enough bitrate for its channels (128k for stereo, more for surround)."""
+    c = cfg()["compress"]; out = []
+    base = int(re.sub(r"\D", "", str(c["audio_bitrate"])) or 128)
+    for i, a in enumerate(info["audio"]):
+        ch = int(c["audio_channels"] or 0) or int(a.get("channels") or 2)
+        if not encode_all and c["audio_copy"] and (a.get("codec_name") or "") in MP4_AUDIO and not c["audio_channels"]:
+            out += [f"-c:a:{i}", "copy"]
+        else:
+            out += [f"-c:a:{i}", c["audio_codec"], f"-b:a:{i}", f"{max(base, base * ch // 2)}k"]
+            if c["audio_channels"]:
+                out += [f"-ac:a:{i}", str(c["audio_channels"])]
+    return out
+
+
+def video_args(vcodec: str, v: dict | None) -> tuple[list[str], str]:
+    """Encoder arguments and the pixel format to convert to. 10-bit and HDR sources stay 10-bit with their colour
+    information (unless ten_bit = "8bit"); everything else is 8-bit 4:2:0 as before."""
+    c = cfg()["compress"]
     from .config import DEFAULTS
     extra = list(c["extra_video_args"])
-    if vcodec != "libx265" and extra == DEFAULTS["compress"]["extra_video_args"]:
-        extra = []
-    enc = ["-c:v", vcodec, *qual, "-preset", str(c["preset"]), *extra, "-c:a", c["audio_codec"], "-b:a", c["audio_bitrate"], "-ac", "2"]
-    meta = ["-map_metadata", "0", "-metadata", f"comment=Original: {src}", "-movflags", "+faststart+use_metadata_tags"]
+    default_extra = extra == DEFAULTS["compress"]["extra_video_args"]
+    if vcodec != "libx265" and default_extra:
+        extra = []   # the default extra arguments are x265 ones: only used with libx265 (your own are always used)
+    ten = is_ten_bit(v) and c["ten_bit"] == "keep" and family(vcodec) in ("hevc", "av1")
+    if ten:
+        pix = "p010le" if is_hardware(vcodec) else "yuv420p10le"
+        if vcodec == "libx265" and default_extra:
+            extra = ["-profile:v", "main10", "-x265-params", "log-level=error"]
+        elif family(vcodec) == "hevc" and "-profile:v" not in extra and "amf" not in vcodec:
+            extra += ["-profile:v", "main10"]
+    else:
+        pix = "yuv420p"
+    colour = []
+    if v:
+        for key, opt in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc"),
+                         ("color_space", "-colorspace"), ("color_range", "-color_range")):
+            val = v.get(key)
+            if val and val not in ("unknown", "reserved"):
+                colour += [opt, val]   # newer ffmpeg carries these on the frames anyway; older ones need them here
+    return ["-c:v", vcodec, *quality_args(vcodec, quality_for(vcodec)), "-preset", str(c["preset"]), *extra, *colour], pix
+
+
+def original_note(src: str) -> list[str]:
+    """What the "comment" tag says about where the file came from. The full path is only written when asked for:
+    it leaks folder and user names into every copy you share."""
+    mode = cfg()["compress"]["original_note"]
+    if mode == "path":
+        return ["-metadata", f"comment=Original: {src}"]
+    if mode == "name":
+        return ["-metadata", f"comment=Original: {os.path.basename(src)}"]
+    return []
+
+
+def encode(job, dst, info: dict | None = None):
+    c = cfg()["compress"]; src = job["path"]; info = info or streams(src); dur = info["duration"]; v = info["video"]
+    L, S = int(c["max_long_side"]), int(c["max_short_side"])
+    venc, pix = video_args(c["video_codec"], v)
+    vf = (f"scale=w='min(iw,if(gt(iw,ih),{L},{S}))':h='min(ih,if(gt(iw,ih),{S},{L}))'"
+          f":force_original_aspect_ratio=decrease:force_divisible_by=2,format={pix}")
+    meta = ["-map_metadata", "0", *original_note(src), "-movflags", "+faststart+use_metadata_tags"]
     keep = [r for r in (job["keep"] or []) if r[1] - r[0] > 0.5]
+    na = len(info["audio"])
     if keep:
+        # cuts: every audio track is cut with the picture (data tracks such as GoPro telemetry can't be cut: dropped)
         parts = []; fc = []
         for i, (a, b) in enumerate(keep):
             fc.append(f"[0:v:0]trim={a}:{b},setpts=PTS-STARTPTS,{vf}[v{i}]")
-            if has_a:
-                fc.append(f"[0:a:0]atrim={a}:{b},asetpts=PTS-STARTPTS[a{i}]")
-            parts.append(f"[v{i}]" + (f"[a{i}]" if has_a else ""))
-        fc.append("".join(parts) + f"concat=n={len(keep)}:v=1:a={1 if has_a else 0}[v]" + ("[a]" if has_a else ""))
-        maps = ["-filter_complex", ";".join(fc), "-map", "[v]"] + (["-map", "[a]"] if has_a else []); want = sum(b - a for a, b in keep)
+            for k in range(na):
+                fc.append(f"[0:a:{k}]atrim={a}:{b},asetpts=PTS-STARTPTS[a{i}_{k}]")
+            parts.append(f"[v{i}]" + "".join(f"[a{i}_{k}]" for k in range(na)))
+        fc.append("".join(parts) + f"concat=n={len(keep)}:v=1:a={na}[v]" + "".join(f"[a{k}]" for k in range(na)))
+        maps = ["-filter_complex", ";".join(fc), "-map", "[v]"] + [x for k in range(na) for x in ("-map", f"[a{k}]")]
+        attempts = [maps + audio_args(info, encode_all=True)]; want = sum(b - a for a, b in keep)
     else:
-        maps = ["-map", "0:v:0", "-map", "0:a:0?", "-vf", vf]; want = dur
+        maps = ["-map", "0:v:0", "-map", "0:a?", "-vf", vf] + audio_args(info, encode_all=False)
+        # data tracks (GoPro telemetry, timecode) are kept when the .mp4 can hold them; if it can't, ffmpeg refuses
+        # at the start and the encode is tried again without them
+        attempts = ([maps + ["-map", "0:d?", "-c:d", "copy", "-copy_unknown"]] if info["data"] else []) + [maps]
+        want = dur
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = dst + ".part.mp4"
-    rc, err = run_polite([find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-i", src] + maps + enc + meta + [tmp])
-    if rc != 0 or not os.path.exists(tmp):
+    for n, m in enumerate(attempts):
+        rc, err = run_polite([find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-i", src] + m + venc + meta + [tmp])
+        if rc == 0 and os.path.exists(tmp):
+            if n:
+                say(f"data tracks dropped (the .mp4 can't hold them): {os.path.basename(src)}")
+            break
         if os.path.exists(tmp):
             os.remove(tmp)
+    else:
         raise RuntimeError((err or "ffmpeg failed").strip()[-400:])
-    got, _ = probe(tmp)
+    got = streams(tmp)["duration"]
     if want and abs(got - want) > max(1.5, 0.01 * want):
         os.remove(tmp); raise RuntimeError(f"length check failed: expected {want:.1f}s, got {got:.1f}s")
     return tmp, dur, got
+
+
+def copy_original(job, dst):
+    """The original, copied as it is into staging (checked by size)."""
+    dst = os.path.splitext(dst)[0] + os.path.splitext(job["path"])[1].lower()
+    tmp = dst + ".part" + os.path.splitext(dst)[1]
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(job["path"], tmp)
+    if os.path.getsize(tmp) != job["size"]:
+        os.remove(tmp); raise RuntimeError("copy size mismatch")
+    return tmp, dst
 
 
 def staged_files():
@@ -359,13 +511,14 @@ def do_job(job, log_con):
             tmp = dst + ".part.tif"; os.makedirs(os.path.dirname(dst), exist_ok=True)
             filing.merge_brackets(job["members"], tmp); osz = os.path.getsize(tmp); status = "merged"
         else:
-            tmp, sdur, odur = encode(job, dst); osz = os.path.getsize(tmp); status = "done"
-        if job["kind"] == "video" and not job["keep"] and osz >= float(c["copy_if_ratio_above"]) * job["size"]:
-            os.remove(tmp); dst = os.path.splitext(dst)[0] + os.path.splitext(job["path"])[1].lower()
-            tmp = dst + ".part" + os.path.splitext(dst)[1]
-            shutil.copy2(job["path"], tmp); osz = os.path.getsize(tmp); status = "copied"
-            if osz != job["size"]:
-                os.remove(tmp); raise RuntimeError("copy size mismatch")
+            info = streams(job["path"]); why = copy_reason(job, info)
+            if why:
+                say(f"copying as it is: {os.path.basename(job['path'])}: {why}")
+                tmp, dst = copy_original(job, dst); sdur = odur = info["duration"]; osz = job["size"]; status = "copied"
+            else:
+                tmp, sdur, odur = encode(job, dst, info); osz = os.path.getsize(tmp); status = "done"
+                if not job["keep"] and osz >= float(c["copy_if_ratio_above"]) * job["size"]:
+                    os.remove(tmp); tmp, dst = copy_original(job, dst); osz = job["size"]; status = "copied"
         if tmp != dst:
             os.replace(tmp, dst)
         rec = filing.meta_record(job, dst); filing.write_metadata(dst, rec)
@@ -391,6 +544,9 @@ def main(plan=False, once=False):
     if not find_tool("ffmpeg") or not find_tool("ffprobe"):
         raise SystemExit("ffmpeg and ffprobe are needed: https://ffmpeg.org/download.html (or: winget install ffmpeg / brew install ffmpeg / apt install ffmpeg)")
     c = cfg()["compress"]; log_con = logdb()
+    for key, ok in (("ten_bit", ("keep", "copy", "8bit")), ("original_note", ("name", "path", "none"))):
+        if c[key] not in ok:
+            raise SystemExit(f"[compress] {key} = {c[key]!r}: use one of {', '.join(ok)}")
     if plan:
         jobs = todo(log_con)
         print(f"{len(jobs)} files to file ({sum(j['size'] for j in jobs) / 1e9:.1f} GB of originals) -> {out_root()}")

@@ -135,6 +135,7 @@ The installer finds or installs Python 3.10+ and ffmpeg. It puts Reelsift in its
 | Smallest: checksums and rules only, no AI | `install.ps1 -NoAI` | `sh -s -- --no-ai` |
 | AI on the CPU only | `install.ps1 -Cpu` | (default on Linux) |
 | NVIDIA CUDA | `pip install "reelsift[ai-cuda]"` | `sh -s -- --cuda` |
+| Plus names and descriptions: speech to text, Ollama and a vision model (a few GB) | `install.ps1 -Describe` | `pip install "reelsift[describe]"`, then [Ollama](https://ollama.com) and `ollama pull qwen3.5:4b` |
 
 Or with pip / pipx yourself, from a release file or straight from GitHub:
 
@@ -227,6 +228,10 @@ name = "{yyyy}/{yyyy}-{mm}/{date}_{subject}_{people}_{what}_v{take}"
 ```
 
 `{subject}` and `{what}` come from `describe`, `{people}` from the names you gave, `{take}` counts up when a name is taken. Empty parts are left out.
+
+**Subjects come from a list**, so your library groups instead of scattering. Left to invent one per file, a vision model gives nearly every file its own subject, and half of them describe the shot (`person-sitting-couch`) rather than what the footage is for. Reelsift offers the model a short list (family, birthday, camping, sports, lawn-care, travel … and `other`) and snaps whatever it answers onto that list: `lawn mowing` becomes `lawn-care`, and anything that fits nothing becomes `other`, where it is easy to spot. Files from the same day and folder share their most common subject, so one shoot files together. Use your own list with `[describe] subjects = [...]`; `reelsift subjects` shows the list and what is in use.
+
+Changed your naming, or described files after they were filed? `reelsift refile --plan` shows what the current settings would call every file already in `output`, and `reelsift refile` renames them there and writes their metadata. It never overwrites a file and never deletes one.
 
 Every filed file gets XMP metadata ([ExifTool](https://exiftool.org) needed): title, description, what was said, keywords, `PersonInImage`, digiKam and Lightroom people tags, and the original path. The output folder also gets `reelsift-index.jsonl`: one JSON line per file with all of it, so any program (or an AI) can read your whole library later.
 
@@ -344,6 +349,7 @@ It is built to run unattended for days:
 
 - **Local first.** It encodes into a staging folder on your computer, and a separate thread copies finished files to `output` (a NAS, say) whenever it's reachable. A dropped network never fails a job. Staging pauses encoding at 150 GB until the copier catches up.
 - **Polite.** Runs at below-normal priority, pauses while a game is running (Steam, Epic, Riot, Minecraft and more, plus your own `pause_processes`), and resumes 3 minutes after the game closes.
+- **Proven copies.** Every copy, into staging and out to `output`, is read back off the disk and checked against its checksum. The staged file is removed only once its copy matches.
 - **Resumable.** Stop it any time. Partial files are cleaned up, and nothing is ever written over an original.
 - **Starts itself:** `reelsift autostart on` runs it at log-in (Windows Startup, a macOS LaunchAgent, or a systemd user service).
 - **Hardware encoders:** set `video_codec = "hevc_nvenc"`, `"hevc_qsv"`, `"hevc_amf"` or `"hevc_videotoolbox"`. Quality then comes from `hw_crf` (default 28), passed with the right flag for that encoder. NVENC also gets adaptive quantisation and look-ahead.
@@ -535,6 +541,8 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 | `reelsift describe` | Speech to text and a description of each kept file. `--speech`, `--limit N` |
 | `reelsift run` | Everything that needs no one at the keyboard: import, scan, describe, file what you already kept |
 | `reelsift compress` | Compress what you kept. `--plan` to see the list, `--once` to stop when done |
+| `reelsift refile` | Rename files already in `output` to the current naming and write their metadata. `--plan` to see it first |
+| `reelsift subjects` | The subject list names are chosen from, what is in use, and answers that described the shot |
 | `reelsift tidy` | Show what you dropped. `--to DIR --apply` moves it, `--undo` puts it back |
 | `reelsift export` | The whole plan as a CSV, for a spreadsheet or your own scripts |
 | `reelsift models` | Download the AI models now (for offline use later) |

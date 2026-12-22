@@ -141,6 +141,8 @@ DEFAULTS: dict = {
         "language": "",            # empty: detect it
         "model": "qwen3.5:4b",     # any Ollama vision model
         "ollama_url": "http://localhost:11434",
+        "subjects": [],            # what {subject} is chosen from; empty: the standing list (see subjects.py)
+        "subject_per_shoot": True, # files from the same day and folder share their most common subject
     },
 }
 

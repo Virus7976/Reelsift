@@ -15,6 +15,8 @@ HELP = """\
   reelsift people                  name the people it found (--from-digikam DB fills your known-people folder)
   reelsift describe                what is said and what is happening, for everything you keep (local AI)
   reelsift compress                compress what you kept, until stopped (--once, --plan)
+  reelsift refile                  rename what is already filed to the current naming, add metadata (--plan)
+  reelsift subjects                the subject list names are chosen from, and what is in use
   reelsift tidy                    show what would be moved aside (--to FOLDER --apply, --undo)
   reelsift run                     all of it, unattended: import, scan, describe, file what you already kept
   reelsift status | export | search "text" | doctor | models | autostart on|off
@@ -115,6 +117,16 @@ def cmd_compress(a):
     compress.main(plan=a.plan, once=a.once)
 
 
+def cmd_refile(a):
+    from . import refile
+    refile.run(plan=a.plan)
+
+
+def cmd_subjects(a):
+    from . import refile
+    refile.subjects_report()
+
+
 def cmd_tidy(a):
     from . import tidy
     tidy.undo() if a.undo else tidy.run(a.to, a.apply)
@@ -162,14 +174,34 @@ def cmd_doctor(a):
         import onnxruntime as ort
         from . import media
         print(f"ok  AI extra installed; will run on: {media.providers()[0]}")
+        from importlib import metadata
+        have = set()
+        for d in ("onnxruntime", "onnxruntime-directml", "onnxruntime-gpu"):
+            try:
+                metadata.version(d); have.add(d)
+            except metadata.PackageNotFoundError:
+                pass
+        gpu = have - {"onnxruntime"}
+        if "onnxruntime" in have and gpu:   # e.g. speech to text pulled in the CPU build over the graphics-card one
+            g = sorted(gpu)[0]
+            print(f"--  the CPU onnxruntime is installed next to {g} and may hide the graphics card. Fix: "
+                  f"pip uninstall onnxruntime && pip install --force-reinstall --no-deps {g}")
     except ImportError:
         print("--  AI extra not installed (checksum duplicates only): pip install \"reelsift[ai]\"")
     from . import devices
     print(f"{ok(devices.find_adb())} adb (phones): {devices.find_adb() or 'not found (only needed to import Android phones)'}")
-    print(f"{ok(find_tool('exiftool'))} exiftool (metadata in files): {find_tool('exiftool') or 'not found: names and the index still work'}")
-    if config.cfg()["describe"]["enabled"]:
-        from . import describe
-        print(f"{ok(describe.ollama_ok())} Ollama at {config.cfg()['describe']['ollama_url']}")
+    how = {"exiftool": "winget install OliverBetz.ExifTool / brew install exiftool / apt install libimage-exiftool-perl",
+           "ollama": "winget install Ollama.Ollama / brew install ollama / https://ollama.com/download"}
+    print(f"{ok(find_tool('exiftool'))} exiftool (metadata in files): "
+          f"{find_tool('exiftool') or 'not found, so files get no title, description or people. Install: ' + how['exiftool']}")
+    from . import describe
+    up = describe.ollama_ok()
+    D = config.cfg()["describe"]
+    if up:
+        print(f"ok  Ollama at {D['ollama_url']}" + ("" if D["enabled"] else " (describe is off: [describe] enabled = true)"))
+    elif D["enabled"] or find_tool("ollama"):
+        print(f"--  Ollama not answering at {D['ollama_url']}: start it, or install: {how['ollama']}; then: ollama pull {D['model']}")
+    if D["enabled"]:
         try:
             import faster_whisper  # noqa: F401
             print("ok  faster-whisper (speech)")
@@ -217,6 +249,9 @@ def main(argv=None):
     sub.add_parser("run", help="import, scan, describe and file, unattended").set_defaults(fn=cmd_run)
     s = sub.add_parser("compress", help="compress what you kept"); s.add_argument("--once", action="store_true")
     s.add_argument("--plan", action="store_true"); s.set_defaults(fn=cmd_compress)
+    s = sub.add_parser("refile", help="rename files already filed to the current naming, and write their metadata")
+    s.add_argument("--plan", action="store_true", help="only show what would change"); s.set_defaults(fn=cmd_refile)
+    sub.add_parser("subjects", help="the subject list, what is in use, and subjects that name the shot").set_defaults(fn=cmd_subjects)
     s = sub.add_parser("tidy", help="move what you dropped aside (never deletes)"); s.add_argument("--to")
     s.add_argument("--apply", action="store_true"); s.add_argument("--undo", action="store_true"); s.set_defaults(fn=cmd_tidy)
     sub.add_parser("status", help="counts and buckets").set_defaults(fn=cmd_status)

@@ -69,12 +69,34 @@ def test_already_compressed_is_copied_not_reencoded(tmp_path):
     setup(tmp_path)
     src = tmp_path / "small.mp4"
     ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=1", "-c:v", "libx265", "-preset", "ultrafast",
-       "-x265-params", "log-level=error", str(src))
+       "-x265-params", "log-level=error:crf=40", str(src))
+    assert compress.bits_per_pixel(compress.streams(str(src))) < 0.1
     assert "already hevc" in compress.copy_reason(job(src), compress.streams(str(src)))
     setup(tmp_path, max_long_side=320, max_short_side=180)     # too big for the limits: shrink it after all
     assert compress.copy_reason(job(src), compress.streams(str(src))) is None
     setup(tmp_path)
     assert compress.copy_reason(job(src, keep=[[0, 0.8]]), compress.streams(str(src))) is None   # a cut needs an encode
+
+
+@needs_ffmpeg
+def test_big_hevc_from_a_camera_is_still_compressed(tmp_path):
+    """Action cameras and phones record HEVC at a high bitrate: that is worth shrinking, so it is not copied."""
+    setup(tmp_path)
+    src = tmp_path / "camera.mp4"
+    ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=1", "-c:v", "libx265", "-preset", "ultrafast",
+       "-x265-params", "log-level=error:crf=4", str(src))
+    info = compress.streams(str(src))
+    assert compress.bits_per_pixel(info) > 0.1
+    assert compress.copy_reason(job(src), info) is None
+    setup(tmp_path, copy_max_bpp=50)                           # a looser limit copies it after all
+    assert "already hevc" in compress.copy_reason(job(src), info)
+
+
+def test_bits_per_pixel_without_a_stream_bitrate():
+    """MKV and WebM give no per-stream bitrate: the file's own size and length are used instead."""
+    info = {"video": {"width": 1920, "height": 1080, "avg_frame_rate": "60000/1001"}, "size": 750_000_000, "duration": 100}
+    assert abs(compress.bits_per_pixel(info) - 60e6 / (1920 * 1080 * 59.94)) < 1e-3
+    assert compress.bits_per_pixel({"video": {"width": 1920, "height": 1080}}) is None
 
 
 @needs_ffmpeg

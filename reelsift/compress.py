@@ -146,7 +146,8 @@ def probe(p):
 def streams(p) -> dict:
     """What is inside a file: duration, the first real video stream, every audio stream, and data streams."""
     r = subprocess.run([find_tool("ffprobe"), "-v", "error", "-show_entries",
-                        "format=duration:stream=index,codec_type,codec_name,codec_tag_string,width,height,pix_fmt,"
+                        "format=duration,size:stream=index,codec_type,codec_name,codec_tag_string,width,height,pix_fmt,"
+                        "avg_frame_rate,r_frame_rate,bit_rate,"
                         "color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic",
                         "-of", "json", p], capture_output=True, text=True, creationflags=NO_WINDOW)
     try:
@@ -155,7 +156,8 @@ def streams(p) -> dict:
         j = {}
     ss = j.get("streams", [])
     vids = [x for x in ss if x.get("codec_type") == "video" and not (x.get("disposition") or {}).get("attached_pic")]
-    return {"duration": float((j.get("format") or {}).get("duration") or 0), "video": vids[0] if vids else None,
+    fmt = j.get("format") or {}
+    return {"duration": float(fmt.get("duration") or 0), "size": int(fmt.get("size") or 0), "video": vids[0] if vids else None,
             "audio": [x for x in ss if x.get("codec_type") == "audio"],
             "data": [x for x in ss if x.get("codec_type") == "data"]}
 
@@ -198,13 +200,41 @@ def needs_resize(v: dict | None) -> bool:
     return max(w, h) > int(c["max_long_side"]) or min(w, h) > int(c["max_short_side"])
 
 
+def fps(v: dict) -> float:
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        n, _, d = (v.get(key) or "").partition("/")
+        try:
+            f = float(n) / float(d or 1)
+        except (ValueError, ZeroDivisionError):
+            continue
+        if 0 < f < 1000:
+            return f
+    return 0.0
+
+
+def bits_per_pixel(info: dict) -> float | None:
+    """Video bits per pixel per frame: how hard a file is already compressed. Camera HEVC is around 0.3-0.5,
+    x265 at CRF 24 around 0.05. None when it can't be worked out."""
+    v = info.get("video") or {}
+    w, h, f = int(v.get("width") or 0), int(v.get("height") or 0), fps(v)
+    rate = float(v.get("bit_rate") or 0)
+    if not rate and info.get("size") and info.get("duration"):
+        rate = info["size"] * 8 / info["duration"]      # no per-stream figure (MKV, WebM): the whole file, audio included
+    if not (w and h and f and rate):
+        return None
+    return rate / (w * h * f)
+
+
 def copy_reason(job, info: dict) -> str | None:
     """Why this video should be copied as it is instead of compressed, or None to compress it."""
     c = cfg()["compress"]; v = info.get("video")
     if job.get("keep"):
         return None                                     # a trim always needs an encode
     if v and (v.get("codec_name") or "").lower() in [x.lower() for x in c["copy_if_already"]] and not needs_resize(v):
-        return f"already {v['codec_name']} at {v.get('width')}x{v.get('height')}: compressing again would only lose quality"
+        bpp = bits_per_pixel(info); limit = float(c["copy_max_bpp"])
+        if bpp is not None and bpp <= limit:
+            return (f"already {v['codec_name']} at {v.get('width')}x{v.get('height')}, {bpp:.3f} bits per pixel: "
+                    f"compressing again would only lose quality")
     if is_ten_bit(v):
         if c["ten_bit"] == "copy":
             return "10-bit / HDR video, kept as it is (ten_bit = \"copy\")"

@@ -92,6 +92,7 @@ audio_copy = true                  # copy audio the .mp4 can hold (AAC, MP3, AC-
 audio_channels = 0                 # 0 = keep every channel and every track; 2 = mix down to stereo
 ten_bit = "keep"                   # 10-bit / HDR (most 4K phone video): keep = stay 10-bit with its colour info | copy = as it is | 8bit
 copy_if_already = ["hevc", "av1", "vp9"]   # already efficient and small enough: copied, never re-encoded
+copy_max_bpp = 0.1                 # "small enough": video bits per pixel per frame (camera HEVC ~0.3-0.5, x265 CRF 24 ~0.05)
 original_note = "name"             # where a file came from, in its comment and XMP tags: name (file name) | path (full path) | none
 copy_if_ratio_above = 0.95         # compression barely helped: copy the original instead
 priority = "below_normal"          # below_normal | idle | normal

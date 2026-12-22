@@ -337,7 +337,7 @@ No app? The same link works in any phone browser. The app adds discovery, rememb
 | Extra tracks | GoPro telemetry and timecode kept when the .mp4 can hold them | |
 | Metadata | Dates, place and camera tags kept; the comment says which file it came from | `original_note` |
 | Name | `2024/2024-07/2024-07-14_GX010042.mp4` | `name`: `{yyyy}` `{mm}` `{dd}` `{date}` `{stem}` |
-| Already compressed | HEVC, AV1 or VP9 that is already small enough is copied, never re-encoded | `copy_if_already` |
+| Already compressed | HEVC, AV1 or VP9 that is already small enough is copied, never re-encoded. Camera and phone HEVC is usually not: it still shrinks a lot | `copy_if_already`, `copy_max_bpp` |
 | Not worth it | If the result is over 95 % of the original, the original is copied instead | `copy_if_ratio_above` |
 
 It is built to run unattended for days:
@@ -459,6 +459,7 @@ reason  = "Camera raw: decide by hand"
 | `audio_channels` | `0` | `0` keeps every channel; `2` mixes down to stereo |
 | `ten_bit` | `keep` | 10-bit / HDR: `keep` (10-bit, colour kept) · `copy` (as it is) · `8bit` |
 | `copy_if_already` | `["hevc", "av1", "vp9"]` | Already efficient and small enough: copy, don't re-encode |
+| `copy_max_bpp` | `0.1` | What "small enough" means: video bits per pixel per frame. Action-camera HEVC is around 0.3–0.5, x265 at CRF 24 around 0.05 |
 | `original_note` | `name` | Where a file came from, in its comment and XMP tags: `name` · `path` (full path) · `none` |
 | `copy_if_ratio_above` | `0.95` | Keep the original when compression barely helps |
 | `priority` | `below_normal` | `below_normal` · `idle` · `normal` |

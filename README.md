@@ -135,6 +135,7 @@ The installer finds or installs Python 3.10+ and ffmpeg. It puts Reelsift in its
 | Smallest: checksums and rules only, no AI | `install.ps1 -NoAI` | `sh -s -- --no-ai` |
 | AI on the CPU only | `install.ps1 -Cpu` | (default on Linux) |
 | NVIDIA CUDA | `pip install "reelsift[ai-cuda]"` | `sh -s -- --cuda` |
+| Plus names and descriptions: speech to text, Ollama and a vision model (a few GB) | `install.ps1 -Describe` | `pip install "reelsift[describe]"`, then [Ollama](https://ollama.com) and `ollama pull qwen3.5:4b` |
 
 Or with pip / pipx yourself, from a release file or straight from GitHub:
 

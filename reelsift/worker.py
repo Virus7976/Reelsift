@@ -1,0 +1,473 @@
+"""Encode videos for a media hub on this computer's graphics card, in the background.
+
+A media hub (a home server that keeps the family library) hands out encodes; this computer takes one at a time
+while nobody needs it: it downloads the video, runs the ffmpeg command the hub sent with this computer's encoder,
+and uploads the result. The hub checks the result before it replaces anything, so nothing here can damage the
+library. Like `reelsift compress`, it runs at low priority and pauses while a game runs.
+
+  reelsift worker enroll --hub URL --code CODE [--name NAME]   join a hub (one-time code from its Workers page)
+  reelsift worker                                             take jobs until stopped
+  reelsift worker --once                                      one job (or none), then stop
+  reelsift worker editing on | off                            no jobs while you edit (the hub sends them elsewhere)
+  reelsift worker pause | resume                              no jobs for now
+  reelsift worker status                                      what the hub and this computer know
+
+The hub's worker API (/api/openapi.json on the hub, tag "worker") is the contract: register, heartbeat, lease a
+job, download, progress, upload in pieces, complete or fail. Settings: [worker] in reelsift.toml.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from . import __version__
+from .config import cfg, expand
+from .util import NO_WINDOW, find_tool, keep_awake, log, wpath
+
+ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
+CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit, for a hub behind a tunnel)
+HEARTBEAT_SEC = 60
+IDLE_POLL_SEC = 30
+PROGRESS_SEC = 15
+
+
+def say(*a):
+    log(*a, file="worker.log")
+
+
+def version() -> str:
+    return f"reelsift {__version__}"
+
+
+# ---- this computer's identity (the key the hub gave it) and its own switches (pause, editing)
+def key_file() -> str:
+    return wpath("worker.json")
+
+
+def load_key() -> dict:
+    try:
+        with open(key_file(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_key(d: dict) -> None:
+    tmp = key_file() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, key_file())
+    try:
+        os.chmod(key_file(), 0o600)
+    except OSError:
+        pass
+
+
+def scratch() -> str:
+    d = expand(cfg()["worker"]["scratch"]) or wpath("worker")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+class Hub:
+    """The hub's HTTP API. Standard library only."""
+
+    def __init__(self, url: str, token: str | None = None):
+        self.url, self.token = url.rstrip("/"), token
+
+    def call(self, method, path, body=None, data=None, headers=None, timeout=60):
+        h = {"User-Agent": version(), **(headers or {})}
+        if self.token:
+            h["Authorization"] = "Bearer " + self.token
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {"error": raw.decode("utf-8", "replace")[:300]}
+
+
+# ---- what this computer can do
+def find_encoders() -> list[str]:
+    """HEVC encoders ffmpeg lists AND that really work here (a driver or the card itself can be missing)."""
+    ff = find_tool("ffmpeg")
+    if not ff:
+        return []
+    try:
+        listed = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30,
+                                creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    want = [e for e in (cfg()["worker"]["encoders"] or ENCODERS) if e in ENCODERS]
+    ok = []
+    for enc in want:
+        if not re.search(rf"\b{enc}\b", listed):
+            continue
+        try:
+            r = subprocess.run([ff, "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10",
+                                "-t", "1", "-pix_fmt", "yuv420p", "-c:v", enc, "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            ok.append(enc)
+    return ok
+
+
+def gpu_name() -> str:
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            return subprocess.run([smi, "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                                  timeout=10, creationflags=NO_WINDOW).stdout.strip().splitlines()[0]
+        except (OSError, IndexError, subprocess.TimeoutExpired):
+            pass
+    return ""
+
+
+def caps(encoders: list[str]) -> dict:
+    return {"encoders": encoders, "gpu": gpu_name(), "os": f"{platform.system()} {platform.release()}",
+            "scratch_free": shutil.disk_usage(scratch()).free, "app": version()}
+
+
+def state() -> tuple[str, str]:
+    """What this computer tells the hub: editing and pause are the user's switches; a running game pauses too."""
+    k = load_key()
+    if k.get("editing"):
+        return "editing", "editing on this computer"
+    if k.get("paused"):
+        return "paused", "paused on this computer"
+    if cfg()["compress"]["pause_for_games"]:
+        from .compress import running_game
+        g = running_game()
+        if g:
+            return "gaming", f"{g} is running"
+    return "available", ""
+
+
+class Cancelled(Exception):
+    """The hub took the job back (the NAS is doing it, or it was given to someone else)."""
+
+
+class Worker:
+    def __init__(self):
+        k = load_key()
+        if not k.get("token"):
+            raise SystemExit("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE")
+        self.hub = Hub(k["hub"], k["token"])
+        self.encoders = find_encoders()
+        self.stopping = False
+        self.proc = None
+        self.gaming_since_clear = None
+
+    # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
+    def heartbeat(self) -> None:
+        st, why = state()
+        code, _ = self.hub.call("POST", "/api/v1/worker/heartbeat",
+                                {"version": version(), "state": st, "state_reason": why, "caps": caps(self.encoders)})
+        if code == 401:
+            self.stopping = True
+            raise SystemExit("The hub doesn't know this computer any more (removed or disabled): enrol it again.")
+
+    def heartbeats(self) -> None:
+        while not self.stopping:
+            try:
+                self.heartbeat()
+            except SystemExit as e:
+                say(str(e))
+                return
+            except Exception as e:  # noqa: BLE001 - network trouble: try again next time
+                say(f"hub not reachable: {e}")
+            for _ in range(HEARTBEAT_SEC):
+                if self.stopping:
+                    return
+                time.sleep(1)
+
+    def stop(self) -> None:
+        self.stopping = True
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    # ---- the loop
+    def run(self, once=False) -> None:
+        if not self.encoders:
+            raise SystemExit("No working HEVC encoder found in ffmpeg on this computer (looked for "
+                             + ", ".join(ENCODERS) + "). `reelsift doctor` checks the install.")
+        say(f"worker started ({version()}); encoders here: {', '.join(self.encoders)}; hub: {self.hub.url}")
+        self.heartbeat()
+        threading.Thread(target=self.heartbeats, daemon=True).start()
+        while not self.stopping:
+            if os.path.exists(wpath("STOP")):
+                say("STOP found - stopping"); break
+            job = None
+            if state()[0] == "available":
+                code, job = self.hub.call("POST", "/api/v1/worker/lease")
+                if code == 401:
+                    raise SystemExit("The hub doesn't know this computer any more: enrol it again.")
+                if code != 200:
+                    job = None
+            if job:
+                self.do_job(job)
+            if once:
+                break
+            if not job:
+                for _ in range(IDLE_POLL_SEC):
+                    if self.stopping:
+                        break
+                    time.sleep(1)
+
+    def do_job(self, job: dict) -> None:
+        jid = job["job_id"]
+        d = scratch()
+        src = os.path.join(d, f"{jid}-in{job['ext']}")
+        out = os.path.join(d, f"{jid}-out{job['ext']}")
+        say(f"job {jid}: {job['src_name']} ({job.get('reason', '')}) with {job['encoder']}")
+        awake = cfg()["compress"]["keep_awake"]
+        if awake:
+            keep_awake(True)
+        t0 = time.time()
+        try:
+            self.download(job, src)
+            self.encode(job, src, out)
+            size = self.upload(job, out)
+            say(f"job {jid}: done, {job['src_size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
+        except Cancelled:
+            say(f"job {jid}: the hub took it back")
+        except Exception as e:  # noqa: BLE001 - tell the hub; another computer or the NAS does it
+            msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
+            say(f"job {jid}: failed: {msg}")
+            self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/fail", {"error": msg[:400]})
+        finally:
+            if awake:
+                keep_awake(False)
+            for p in (src, out):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    def progress(self, jid, pct, phase) -> None:
+        code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/progress", {"percent": pct, "phase": phase})
+        if code == 404 or (r or {}).get("cancel"):
+            raise Cancelled()
+
+    # ---- download (resumes after a dropped connection)
+    def download(self, job, dst) -> None:
+        jid, size = job["job_id"], job["src_size"]
+        have = os.path.getsize(dst) if os.path.exists(dst) else 0
+        last = 0.0
+        tries = 0
+        while have < size:
+            if self.stopping:
+                raise RuntimeError("stopping")
+            req = urllib.request.Request(self.hub.url + job["source"], headers={
+                "Authorization": "Bearer " + self.hub.token, "User-Agent": version(), "Range": f"bytes={have}-"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r, open(dst, "ab") as f:
+                    if have and r.status != 206:
+                        f.truncate(0); have = 0
+                    for b in iter(lambda: r.read(1024 ** 2), b""):
+                        f.write(b); have += len(b)
+                        if time.time() - last > PROGRESS_SEC:
+                            self.progress(jid, 0, "download"); last = time.time()
+                        if self.stopping:
+                            raise RuntimeError("stopping")
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 410):
+                    raise Cancelled() from e
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                tries += 1
+                if tries > 20:
+                    raise
+                say(f"download interrupted ({e}); going on from {have / 1e6:.0f} MB")
+                time.sleep(min(60, 5 * tries))
+        if have != size:
+            raise RuntimeError(f"downloaded {have} bytes, expected {size}")
+
+    # ---- encode (low priority, frozen while a game runs)
+    def encode(self, job, src, out) -> None:
+        """The hub's command first (it decodes on the graphics card where it can), then its CPU-decode fallback."""
+        try:
+            self.encode_with(job, src, out, job["args"])
+        except RuntimeError as e:
+            fb = job.get("fallback_args")
+            if self.stopping or not fb or fb == job["args"]:
+                raise
+            say(f"job {job['job_id']}: {e}; trying again with CPU decoding")
+            self.encode_with(job, src, out, fb)
+
+    def encode_with(self, job, src, out, template) -> None:
+        from .compress import running_game, set_priority
+        jid = job["job_id"]
+        args = [a.replace("{in}", src).replace("{out}", out) for a in template]
+        cmd = [find_tool("ffmpeg"), "-progress", "pipe:1", "-nostats"] + args
+        dur = float(job.get("duration") or 0)
+        c = cfg()["compress"]
+        pause, after = c["pause_for_games"], c["resume_after_sec"]
+        self.proc = p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                         text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        set_priority(p)
+        try:
+            import psutil
+            ps = psutil.Process(p.pid)
+        except Exception:
+            ps = None; pause = False
+        errs, pct = [], [0.0]
+        threading.Thread(target=lambda: errs.extend(p.stderr.read().splitlines()[-20:]), daemon=True).start()
+
+        def read_progress():
+            for line in p.stdout:
+                if line.startswith("out_time_us=") and dur:
+                    try:
+                        pct[0] = min(99.0, int(line.split("=", 1)[1]) / 1e6 / dur * 100)
+                    except ValueError:
+                        pass
+        threading.Thread(target=read_progress, daemon=True).start()
+        paused, clear_since, last = False, None, 0.0
+        try:
+            while p.poll() is None:
+                g = running_game() if pause else None
+                if g:
+                    clear_since = None
+                    if not paused:
+                        ps.suspend(); paused = True; say(f"job {jid}: paused, {g} is running")
+                elif paused:
+                    clear_since = clear_since or time.time()
+                    if time.time() - clear_since >= after:
+                        ps.resume(); paused = False; say(f"job {jid}: game closed - encoding again")
+                if time.time() - last > PROGRESS_SEC:
+                    try:
+                        self.progress(jid, pct[0], "paused (game)" if paused else "encode")
+                    except Cancelled:
+                        if paused:
+                            ps.resume()
+                        p.terminate(); raise
+                    last = time.time()
+                if self.stopping:
+                    if paused:
+                        ps.resume()
+                    p.terminate()
+                time.sleep(1)
+        finally:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            self.proc = None
+        if self.stopping:
+            raise RuntimeError("stopping")
+        if p.returncode != 0 or not os.path.exists(out):
+            raise RuntimeError("ffmpeg failed: " + " | ".join(errs[-3:])[:300])
+
+    # ---- upload in pieces (resumes from what the hub already has)
+    def upload(self, job, path) -> int:
+        jid = job["job_id"]
+        size = os.path.getsize(path)
+        sha = hashlib.sha256()
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(4 * 1024 ** 2), b""):
+                sha.update(b)
+        code, r = self.hub.call("GET", job["result"])
+        sent = (r or {}).get("received", 0) if code == 200 else 0
+        sent = 0 if sent > size else sent
+        tries = 0
+        with open(path, "rb") as f:
+            while sent < size:
+                if self.stopping:
+                    raise RuntimeError("stopping")
+                f.seek(sent)
+                data = f.read(CHUNK)
+                try:
+                    code, r = self.hub.call("PUT", f"{job['result']}?offset={sent}", data=data,
+                                            headers={"Content-Type": "application/octet-stream"}, timeout=600)
+                except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                    tries += 1
+                    if tries > 20:
+                        raise
+                    say(f"upload interrupted ({e}); trying again"); time.sleep(min(60, 5 * tries))
+                    code, r = self.hub.call("GET", job["result"])
+                    sent = (r or {}).get("received", sent) if code == 200 else sent
+                    continue
+                if code == 200 or (code == 409 and "received" in (r or {})):
+                    sent = r["received"]           # 409: out of step, carry on from what the hub has
+                elif code in (404, 409):
+                    raise Cancelled()
+                else:
+                    raise RuntimeError(f"upload refused ({code}): {r}")
+                self.progress(jid, 99, "upload")
+        code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/complete", {"size": size, "sha256": sha.hexdigest()},
+                                timeout=600)
+        if code != 200:
+            raise RuntimeError(f"the hub refused the result: {(r or {}).get('error')}")
+        return size
+
+
+# ---- commands
+def enroll(hub: str, code: str, name: str | None = None) -> None:
+    name = name or cfg()["worker"]["name"] or platform.node()
+    encs = find_encoders()
+    status, r = Hub(hub).call("POST", "/api/v1/workers/enroll",
+                              {"code": code, "name": name, "version": version(), "caps": caps(encs)})
+    if status != 200:
+        raise SystemExit(f"The hub refused: {(r or {}).get('detail') or r}")
+    k = load_key()
+    k.update(hub=hub.rstrip("/"), token=r["token"], worker_id=r["worker_id"], name=name)
+    save_key(k)
+    print(f"Joined the hub as '{name}'. Encoders here: {', '.join(encs) or 'none found'}.")
+    print("Start taking jobs with: reelsift worker      (or at log-in: reelsift autostart on --worker)")
+
+
+def switch(what: str, on: bool) -> None:
+    k = load_key()
+    if not k.get("token"):
+        raise SystemExit("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE")
+    k[what] = on
+    save_key(k)
+    st, why = state()
+    Hub(k["hub"], k["token"]).call("POST", "/api/v1/worker/heartbeat", {"version": version(), "state": st,
+                                                                        "state_reason": why})
+    print({("editing", True): "Editing: no jobs on this computer until 'reelsift worker editing off'.",
+           ("editing", False): "Editing off: taking jobs again.",
+           ("paused", True): "Paused: no new jobs until 'reelsift worker resume'.",
+           ("paused", False): "Resumed: taking jobs again."}[(what, on)])
+
+
+def status() -> None:
+    k = load_key()
+    if not k.get("token"):
+        print("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE"); return
+    st, why = state()
+    print(f"Hub: {k['hub']}  (this computer: '{k.get('name')}', worker {k.get('worker_id')})")
+    print(f"State: {st}{' - ' + why if why else ''}")
+    print(f"Encoders here: {', '.join(find_encoders()) or 'none found'}")
+    code, r = Hub(k["hub"], k["token"]).call("POST", "/api/v1/worker/heartbeat",
+                                             {"version": version(), "state": st, "state_reason": why})
+    print("Hub: reachable" if code == 200 else f"Hub: not reachable or refused ({code}: {r})")
+
+
+def main(once=False) -> None:
+    if not find_tool("ffmpeg"):
+        raise SystemExit("ffmpeg is needed: https://ffmpeg.org/download.html (or: winget install ffmpeg)")
+    w = Worker()
+    try:
+        w.run(once=once)
+    except KeyboardInterrupt:
+        say("stopping: giving the current job back to the hub")
+        w.stop()

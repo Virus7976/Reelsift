@@ -356,6 +356,23 @@ It is built to run unattended for days:
 
 Something different? `video_codec = "libsvtav1"` and `crf = 32` give you AV1. `max_long_side = 3840` keeps 4K. `preset = "slow"` gives smaller files.
 
+### Encoding for a media hub
+
+`reelsift worker` lends this computer's graphics card to a media hub: a home server that keeps the family's
+photos and videos and has videos to shrink. The hub hands out one video at a time; this computer downloads it,
+encodes it with the command the hub sends (decoding on the graphics card too, so the CPU stays almost idle), and
+uploads the result. The hub checks every result before it replaces anything, and does the work itself when no
+computer is free.
+
+```
+reelsift worker enroll --hub https://hub.example.com --code <one-time code from the hub>
+reelsift worker                  # take jobs until stopped (reelsift autostart on --worker: at log-in)
+reelsift worker editing on       # no jobs while you edit; the hub sends them to other computers
+```
+
+It is as polite as `reelsift compress`: same priority, frozen while a game runs (the hub sees it as "gaming" and
+waits), and it resumes downloads and uploads after a dropped connection. Settings: `[worker]`.
+
 <br>
 
 ## Settings
@@ -546,7 +563,8 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 | `reelsift tidy` | Show what you dropped. `--to DIR --apply` moves it, `--undo` puts it back |
 | `reelsift export` | The whole plan as a CSV, for a spreadsheet or your own scripts |
 | `reelsift models` | Download the AI models now (for offline use later) |
-| `reelsift autostart on\|off` | Run compression at log-in |
+| `reelsift worker` | Encode videos for a media hub. `enroll --hub URL --code CODE`, `editing on\|off`, `pause`, `resume`, `status`, `--once` |
+| `reelsift autostart on\|off` | Run compression at log-in (`--worker`: the hub worker) |
 | `reelsift doctor` | Check the install: Python, ffmpeg, GPU, settings, folders |
 
 <br>

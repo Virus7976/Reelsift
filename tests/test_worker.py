@@ -1,0 +1,204 @@
+"""`reelsift worker` against a small fake hub: enrol, take a job, encode, upload, and the ways a job ends early."""
+import hashlib
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from reelsift import config, worker
+from tests.conftest import make_video, needs_ffmpeg
+
+pytestmark = needs_ffmpeg
+
+
+class FakeHub:
+    """Just enough of the media hub's worker API (see the hub's /api/openapi.json, tag "worker")."""
+
+    def __init__(self, src, args, fallback=None):
+        self.src, self.args, self.fallback = src, args, fallback
+        self.token = "secret-token"
+        self.job_taken = False
+        self.cancel = False
+        self.calls, self.progress, self.heartbeats = [], [], []
+        self.upload = bytearray()
+        self.completed = self.failed = None
+        hub = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, body=None, raw=None, headers=None):
+                data = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
+                self.send_response(code)
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def body(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                return self.rfile.read(n) if n else b""
+
+            def authed(self):
+                return self.headers.get("Authorization") == "Bearer " + hub.token
+
+            def do_POST(self):
+                path, data = self.path, self.body()
+                hub.calls.append(path)
+                if path == "/api/v1/workers/enroll":
+                    b = json.loads(data)
+                    if b["code"] != "good-code":
+                        return self.reply(403, {"detail": "wrong code"})
+                    hub.enrolled = b
+                    return self.reply(200, {"worker_id": 3, "token": hub.token})
+                if not self.authed():
+                    return self.reply(401, {"detail": "no"})
+                if path == "/api/v1/worker/heartbeat":
+                    hub.heartbeats.append(json.loads(data)); return self.reply(200, {"ok": True})
+                if path == "/api/v1/worker/lease":
+                    if hub.job_taken:
+                        return self.reply(204)
+                    hub.job_taken = True
+                    return self.reply(200, {"job_id": 5, "encoder": "libx265", "args": hub.args, "fallback_args": hub.fallback,
+                                            "ext": ".mp4", "src_size": os.path.getsize(hub.src), "src_name": "clip.mp4",
+                                            "duration": 3, "reason": "test", "source": "/api/v1/worker/jobs/5/source",
+                                            "result": "/api/v1/worker/jobs/5/result"})
+                if path == "/api/v1/worker/jobs/5/progress":
+                    hub.progress.append(json.loads(data)); return self.reply(200, {"cancel": hub.cancel})
+                if path == "/api/v1/worker/jobs/5/complete":
+                    b = json.loads(data)
+                    ok = b["size"] == len(hub.upload) and b["sha256"] == hashlib.sha256(hub.upload).hexdigest()
+                    hub.completed = b if ok else None
+                    return self.reply(200 if ok else 409, {"ok": ok, "error": None if ok else "checksum"})
+                if path == "/api/v1/worker/jobs/5/fail":
+                    hub.failed = json.loads(data); return self.reply(200, {"ok": True, "next": "queued again"})
+                self.reply(404, {})
+
+            def do_GET(self):
+                if not self.authed():
+                    return self.reply(401, {})
+                if self.path == "/api/v1/worker/jobs/5/source":
+                    raw = open(hub.src, "rb").read()
+                    rng = self.headers.get("Range", "bytes=0-")
+                    start = int(rng.split("=")[1].split("-")[0] or 0)
+                    return self.reply(206 if start else 200, raw=raw[start:])
+                if self.path == "/api/v1/worker/jobs/5/result":
+                    return self.reply(200, {"received": len(hub.upload)})
+                self.reply(404, {})
+
+            def do_PUT(self):
+                if not self.authed():
+                    return self.reply(401, {})
+                off = int(self.path.split("offset=")[1])
+                data = self.body()
+                if off != len(hub.upload):
+                    return self.reply(409, {"received": len(hub.upload)})
+                hub.upload += data
+                self.reply(200, {"received": len(hub.upload)})
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+ENCODE = ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", "{in}", "-vf", "scale=160:90", "-c:v", "libx265",
+          "-preset", "ultrafast", "-crf", "30", "-x265-params", "log-level=error", "-c:a", "copy", "-f", "mp4", "{out}"]
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    config.set_for_tests({"library": {"workdir": str(tmp_path / "work")},
+                          "compress": {"pause_for_games": False, "keep_awake": False, "resume_after_sec": 0},
+                          "worker": {"encoders": ["libx265"]}})
+    if "libx265" not in worker.find_encoders():
+        pytest.skip("this ffmpeg has no libx265")
+    monkeypatch.setattr(worker, "PROGRESS_SEC", 0)
+    monkeypatch.setattr(worker, "IDLE_POLL_SEC", 0)
+    src = tmp_path / "clip.mp4"
+    make_video(src, seconds=3)
+    hubs = []
+
+    def start(args=ENCODE, fallback=None):
+        h = FakeHub(str(src), args, fallback)
+        hubs.append(h)
+        worker.enroll(h.url, "good-code", "test computer")
+        return h
+    yield start
+    for h in hubs:
+        h.close()
+
+
+def test_enrol_take_a_job_and_upload_it(setup):
+    hub = setup()
+    assert hub.enrolled["name"] == "test computer" and hub.enrolled["caps"]["encoders"] == ["libx265"]
+    worker.main(once=True)
+    assert hub.completed and hub.completed["size"] == len(hub.upload) > 0
+    assert hub.failed is None
+    assert hub.heartbeats[0]["state"] == "available"
+    assert not os.listdir(worker.scratch())            # temporary files are gone
+
+
+def test_wrong_code_is_refused(setup, tmp_path):
+    hub = setup()
+    with pytest.raises(SystemExit):
+        worker.enroll(hub.url, "bad-code")
+
+
+def test_falls_back_to_the_cpu_command(setup):
+    broken = [a if a != "libx265" else "no_such_encoder" for a in ENCODE]
+    hub = setup(args=broken, fallback=ENCODE)
+    worker.main(once=True)
+    assert hub.completed and hub.failed is None
+
+
+def test_a_failed_encode_is_handed_back(setup):
+    broken = [a if a != "libx265" else "no_such_encoder" for a in ENCODE]
+    hub = setup(args=broken, fallback=broken)
+    worker.main(once=True)
+    assert hub.completed is None and "ffmpeg failed" in hub.failed["error"]
+
+
+def test_cancelled_by_the_hub(setup):
+    hub = setup(args=["-re"] + ENCODE)        # real-time speed, so the hub can cancel half-way
+    hub.cancel = True
+    worker.main(once=True)
+    assert hub.completed is None and hub.failed is None     # nothing to report: the hub already knows
+
+
+def test_editing_and_pause_take_no_jobs(setup):
+    hub = setup()
+    worker.switch("editing", True)
+    assert worker.state() == ("editing", "editing on this computer")
+    worker.main(once=True)
+    assert "/api/v1/worker/lease" not in hub.calls and hub.heartbeats[-1]["state"] == "editing"
+    worker.switch("editing", False)
+    worker.switch("paused", True)
+    assert worker.state()[0] == "paused"
+    worker.switch("paused", False)
+    worker.main(once=True)
+    assert hub.completed
+
+
+def test_pauses_while_a_game_runs(setup, monkeypatch):
+    from reelsift import compress
+    config.set_for_tests({"library": {"workdir": config.cfg()["library"]["workdir"]},
+                          "compress": {"pause_for_games": True, "keep_awake": False, "resume_after_sec": 0},
+                          "worker": {"encoders": ["libx265"]}})
+    import time
+    hub = setup(args=["-re"] + ENCODE)
+    monkeypatch.setattr(compress, "running_game", lambda: "Minecraft")
+    assert worker.state() == ("gaming", "Minecraft is running")     # the hub sends no jobs while gaming
+    # a game starts just after the job does, and is closed two seconds later
+    started = {}
+    monkeypatch.setattr(compress, "running_game",
+                        lambda: "Minecraft" if hub.job_taken and time.time() - started.setdefault("t", time.time()) < 2 else None)
+    worker.main(once=True)
+    assert any(p["phase"] == "paused (game)" for p in hub.progress)
+    assert hub.completed

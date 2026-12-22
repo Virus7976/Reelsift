@@ -124,6 +124,13 @@ DEFAULTS: dict = {
         "name_max_people": 3,      # {people} lists this many names, then "-and-more"
         "write_metadata": True,    # title, description, people, speech ... into each file (needs ExifTool)
     },
+    "worker": {
+        # `reelsift worker`: encode videos for a media hub. Join with `reelsift worker enroll --hub URL --code CODE`;
+        # the key it gets is kept in the workdir, not here. Priority, game pause and keep-awake come from [compress].
+        "name": "",                # what this computer is called on the hub (empty: the computer's name)
+        "encoders": [],            # only these, best first (empty: every HEVC encoder that works here)
+        "scratch": "",             # temporary files (empty: <workdir>/worker); needs room for one video and its encode
+    },
     "people": {
         # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.
         # `reelsift people --from-digikam DB` fills it from digiKam.

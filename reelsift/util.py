@@ -79,7 +79,8 @@ def day_of(created, mtime) -> str:
 
 
 def find_tool(name: str) -> str | None:
-    """ffmpeg / ffprobe: $REELSIFT_FFMPEG_DIR, then PATH, then the usual install places."""
+    """ffmpeg / ffprobe / exiftool / ollama: $REELSIFT_FFMPEG_DIR, then PATH, then the usual install places (so a
+    tool installed while Reelsift was running, whose PATH entry this process has not seen yet, is still found)."""
     exe = name + (".exe" if WINDOWS else "")
     d = os.environ.get("REELSIFT_FFMPEG_DIR")
     if d and os.path.isfile(os.path.join(d, exe)):
@@ -89,14 +90,63 @@ def find_tool(name: str) -> str | None:
         return hit
     if WINDOWS:
         import glob
-        hits = sorted(glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages",
-                                             "*FFmpeg*", "*", "bin", exe)))
-        if hits:
-            return hits[-1]
+        local = os.environ.get("LOCALAPPDATA", "")
+        pf = [os.environ.get(v, "") for v in ("ProgramFiles", "ProgramFiles(x86)")]
+        places = [os.path.join(local, "Microsoft", "WinGet", "Links", exe),
+                  os.path.join(local, "Microsoft", "WinGet", "Packages", f"*{name}*", "*", "bin", exe),
+                  os.path.join(local, "Microsoft", "WinGet", "Packages", f"*{name}*", "**", exe),
+                  os.path.join(local, "Programs", "*", exe)] + [os.path.join(p, "*", exe) for p in pf if p]
+        for pat in places:
+            hits = sorted(glob.glob(pat, recursive=True))
+            if hits:
+                return hits[-1]
     for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"):
         if os.path.isfile(os.path.join(d, name)):
             return os.path.join(d, name)
     return None
+
+
+def sha256_file(path: str, chunk: int = 8 << 20) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb", buffering=0) as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def verified_copy(src: str, dst: str, chunk: int = 8 << 20) -> str:
+    """Copy src to dst and prove it arrived: hash while reading the source, flush the copy to disk, then read the copy
+    back off the destination and hash it again. A mismatch removes the copy and raises. Returns the checksum.
+    Timestamps are carried over like shutil.copy2."""
+    import hashlib
+    h = hashlib.sha256()
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    try:
+        with open(src, "rb", buffering=0) as fi, open(dst, "wb") as fo:
+            while True:
+                b = fi.read(chunk)
+                if not b:
+                    break
+                h.update(b); fo.write(b)
+            fo.flush(); os.fsync(fo.fileno())
+        shutil.copystat(src, dst)
+        want = h.hexdigest()
+        if os.path.getsize(dst) != os.path.getsize(src):
+            raise OSError(f"copy is {os.path.getsize(dst)} bytes, the original {os.path.getsize(src)}")
+        got = sha256_file(dst, chunk)
+        if got != want:
+            raise OSError("the copy read back differs from the original (checksum mismatch)")
+        return want
+    except BaseException:
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+        raise
 
 
 def open_file(path: str) -> None:

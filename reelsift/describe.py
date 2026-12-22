@@ -30,7 +30,7 @@ from .util import NO_WINDOW, catalog_db, find_tool, log, now, review_db
 ASK = """You are filing someone's photos and videos into a searchable archive.
 {context}
 Reply with JSON only, in this shape:
-{{"subject": "the topic in 1-2 words, lower case, e.g. hockey, birthday, lawn-mowing, camping, church, screenshot, receipt, drone",
+{{"subject": "exactly one of: {subjects}. Pick what the photo or video is FOR (the occasion or job), not what is in frame. Use other only if nothing fits",
  "what": "what is happening, 3-6 words, lower case, use people's names if known",
  "title": "a short title",
  "description": "3-5 factual sentences: who is there, what they are doing, where, anything notable. Use the names given. Do not guess names.",
@@ -159,11 +159,37 @@ def ollama_ok() -> bool:
         return False
 
 
+def prompt(ctx: list[str], listed: list[str]) -> str:
+    return ASK.format(context="\n".join(ctx), subjects=", ".join(listed))
+
+
+def ask_model(text: str, images: list[str]) -> dict:
+    D = cfg()["describe"]
+    body = {"model": D["model"], "prompt": text, "images": images,
+            "stream": False, "think": False, "format": "json", "options": {"temperature": 0.2, "num_ctx": 8192}}
+    req = urllib.request.Request(D["ollama_url"].rstrip("/") + "/api/generate", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    return json.loads(json.loads(urllib.request.urlopen(req, timeout=600).read())["response"])
+
+
+def clean(ans: dict, listed: list[str]) -> dict:
+    """Keep the known fields, and put the subject onto the list whatever the model said (the prompt asks; this
+    enforces). What it actually said is kept as subject_said when it differs."""
+    from . import subjects
+    out = {k: ans.get(k) for k in FIELDS if ans.get(k) not in (None, "", [])}
+    said = subjects.normalise(out.get("subject"))
+    out["subject"] = subjects.snap(said, listed)
+    if said and said != out["subject"]:
+        out["subject_said"] = said
+    return out
+
+
 def describe(limit=None) -> None:
     D = cfg()["describe"]
     if not ollama_ok():
         raise SystemExit(f"Ollama is not running at {D['ollama_url']}. Install it from https://ollama.com, then: ollama pull {D['model']}")
-    from . import names
+    from . import names, subjects
+    listed = subjects.allowed(D.get("subjects"))
     con = sqlite3.connect(catalog_db(), timeout=600); schema(con)
     done = {k for (k,) in con.execute("SELECT key FROM described WHERE error IS NULL")}
     todo = [f for f in kept() if f["key"] not in done][:limit]
@@ -183,12 +209,7 @@ def describe(limit=None) -> None:
         ctx.append(f"Its file name was {f['name']} in the folder {os.path.basename(os.path.dirname(f['path']))}.")
         err, ans = None, {}
         try:
-            body = {"model": D["model"], "prompt": ASK.format(context="\n".join(ctx)), "images": pictures(f, con),
-                    "stream": False, "think": False, "format": "json", "options": {"temperature": 0.2, "num_ctx": 8192}}
-            req = urllib.request.Request(D["ollama_url"].rstrip("/") + "/api/generate", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
-            ans = json.loads(json.loads(urllib.request.urlopen(req, timeout=600).read())["response"])
-            ans = {k: ans.get(k) for k in FIELDS if ans.get(k) not in (None, "", [])}
+            ans = clean(ask_model(prompt(ctx, listed), pictures(f, con)), listed)
         except Exception as e:
             err = str(e)[:300]
         con.execute("INSERT OR REPLACE INTO described VALUES(?,?,?,?,?,?)",
@@ -208,6 +229,9 @@ def info(key: str, con=None) -> dict:
         r = con.execute("SELECT data FROM described WHERE key=? AND error IS NULL", (key,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
+            if out.get("subject"):   # described before subjects came from a list: put it on the list now
+                from . import subjects
+                out["subject"] = subjects.snap(out["subject"], subjects.allowed(cfg()["describe"].get("subjects")))
         r = con.execute("SELECT text, language FROM speech WHERE key=?", (key,)).fetchone()
         if r and r[0]:
             out["speech"], out["language"] = r[0], r[1]

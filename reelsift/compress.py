@@ -16,7 +16,6 @@ import glob
 import json
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -25,7 +24,7 @@ import time
 
 from .config import cfg, expand
 from .util import (NO_WINDOW, WINDOWS, catalog_db, compress_db, day_of, find_tool, keep_awake, log, now, review_db,
-                   wpath)
+                   sha256_file, verified_copy, wpath)
 
 
 def say(*a):
@@ -291,7 +290,20 @@ def todo(log_con):
     for j in out:
         j["info"] = dsc.info(j["sha"] if j["kind"] != "hdr" else j["member_shas"][len(j["member_shas"]) // 2], cc)
     cc.close()
+    shoot_subjects(out)
     return out
+
+
+def shoot_subjects(jobs: list[dict]) -> None:
+    """One subject per shoot (same day, same folder), so a day of footage files together under one name."""
+    if not cfg()["describe"].get("subject_per_shoot", True):
+        return
+    from . import subjects
+    pick = subjects.per_shoot(jobs)
+    for j in jobs:
+        s = pick.get(subjects.shoot_of(j))
+        if s and j.get("info") is not None:
+            j["info"]["subject"] = s
 
 
 def quality_for(vcodec: str):
@@ -443,13 +455,12 @@ def encode(job, dst, info: dict | None = None):
 
 
 def copy_original(job, dst):
-    """The original, copied as it is into staging (checked by size)."""
+    """The original, copied as it is into staging, read back and checked against its checksum."""
     dst = os.path.splitext(dst)[0] + os.path.splitext(job["path"])[1].lower()
     tmp = dst + ".part" + os.path.splitext(dst)[1]
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copy2(job["path"], tmp)
-    if os.path.getsize(tmp) != job["size"]:
-        os.remove(tmp); raise RuntimeError("copy size mismatch")
+    got = verified_copy(job["path"], tmp)
+    if job.get("sha") and not str(job["sha"]).startswith("hdr:") and got != job["sha"]:
+        os.remove(tmp); raise RuntimeError("the original changed since it was scanned (checksum differs): scan again")
     return tmp, dst
 
 
@@ -461,7 +472,7 @@ def staged_files():
 
 def copier():
     """Moves finished files from staging to the output, waiting while it is unreachable. The staged copy is removed
-    only after the copy's size has been checked (and it is only ever our own compressed copy)."""
+    only after the copy has been read back off the output and its checksum matches (and it is only ever our own copy)."""
     con = sqlite3.connect(compress_db(), timeout=60); out = out_root()
     while True:
         moved = False
@@ -473,16 +484,15 @@ def copier():
                 if not os.path.isdir(out):   # NAS / drive not there right now: wait, keep compressing meanwhile
                     break
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                if os.path.exists(dst) and os.path.getsize(dst) != os.path.getsize(f):
+                # Already there from an earlier run that stopped before tidying up? Only if it is the same bytes.
+                if os.path.exists(dst) and not (os.path.getsize(dst) == os.path.getsize(f) and sha256_file(dst) == sha256_file(f)):
                     b, e = os.path.splitext(dst); n = 2
                     while os.path.exists(f"{b}_{n}{e}"):
                         n += 1
                     dst = f"{b}_{n}{e}"
                 if not os.path.exists(dst):
                     tmp = dst + ".part" + os.path.splitext(dst)[1]
-                    shutil.copy2(f, tmp)
-                    if os.path.getsize(tmp) != os.path.getsize(f):
-                        os.remove(tmp); raise RuntimeError("copy size mismatch")
+                    verified_copy(f, tmp)
                     os.replace(tmp, dst)
                 con.execute("UPDATE done SET out=? WHERE out=?", (dst, f)); con.commit()
                 os.remove(f); say(f"copied to output: {rel}"); moved = True

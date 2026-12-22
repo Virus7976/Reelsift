@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 from datetime import datetime
 
@@ -201,11 +200,9 @@ def write_index(out_root: str, rows) -> str | None:
 
 
 def copy_photo(src: str, dst: str) -> None:
+    from .util import verified_copy
     tmp = dst + ".part" + os.path.splitext(dst)[1]
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copy2(src, tmp)
-    if os.path.getsize(tmp) != os.path.getsize(src):
-        os.remove(tmp); raise RuntimeError("copy size mismatch")
+    verified_copy(src, tmp)
     os.replace(tmp, dst)
 
 

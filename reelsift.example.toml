@@ -122,3 +122,5 @@ whisper_device = "cpu"             # cpu | cuda
 language = ""                      # empty: detect
 model = "qwen3.5:4b"               # any Ollama vision model (https://ollama.com)
 ollama_url = "http://localhost:11434"
+subjects = []                      # what {subject} is picked from; empty: the standing list (`reelsift subjects` shows it)
+subject_per_shoot = true           # files from the same day and folder share their most common subject

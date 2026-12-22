@@ -92,7 +92,9 @@ def speech(limit=None) -> None:
                          compute_type="int8" if D["whisper_device"] == "cpu" else "float16", cpu_threads=4)
     chunk = 600   # seconds at a time: an hour of audio does not fit in memory at once
     t0 = time.time()
+    from .compress import wait_for_games
     for n, f in enumerate(todo, 1):
+        wait_for_games(log)
         parts, lang, prob, start, err = [], "", 0.0, 0, None
         try:
             while True:
@@ -197,7 +199,9 @@ def describe(limit=None) -> None:
         log("describe: nothing new"); return
     log(f"describe: {len(todo)} files ({D['model']})")
     t0 = time.time()
+    from .compress import wait_for_games
     for n, f in enumerate(todo, 1):
+        wait_for_games(log)   # the vision model loads the graphics card: never while someone is playing
         who = names.names_for(f["key"], con)
         ctx = [f"This is a {f['kind']}" + (f" from {f['created'][:10]}." if f.get("created") else ".")]
         if f["kind"] == "video":

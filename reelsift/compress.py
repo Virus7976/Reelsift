@@ -93,6 +93,27 @@ def set_priority(proc):
         pass
 
 
+def wait_for_games(tell=None) -> None:
+    """Block while a game runs, and until it has been closed for `resume_after_sec`. For work between files (the
+    local AI in `describe`), which can't be frozen mid-way like ffmpeg."""
+    if not cfg()["compress"]["pause_for_games"]:
+        return
+    tell = tell or say
+    g = running_game()
+    if not g:
+        return
+    tell(f"paused: {g} is running")
+    after = cfg()["compress"]["resume_after_sec"]; clear_since = None
+    while True:
+        if running_game():
+            clear_since = None
+        else:
+            clear_since = clear_since or time.time()
+            if time.time() - clear_since >= after:
+                tell("game closed - going on"); return
+        time.sleep(5)
+
+
 def run_polite(cmd):
     """Run ffmpeg at low priority; freeze it while a game runs and continue a few minutes after the game closes."""
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)

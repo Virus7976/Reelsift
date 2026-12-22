@@ -110,6 +110,7 @@ DEFAULTS: dict = {
         "audio_channels": 0,           # 0 = keep every channel; 2 = mix down to stereo
         "ten_bit": "keep",             # 10-bit / HDR video: keep (stay 10-bit with its colour info) | copy (as it is) | 8bit
         "copy_if_already": ["hevc", "av1", "vp9"],   # already in an efficient format and small enough: copy, don't re-encode
+        "copy_max_bpp": 0.10,          # "small enough": video bits per pixel per frame at most this (camera HEVC ~0.3-0.5, x265 CRF 24 ~0.05)
         "original_note": "name",       # where a file came from, in its comment and XMP tags: name (file name) | path (full path) | none
         "copy_if_ratio_above": 0.95,   # compressing didn't help: copy the original as it is
         "priority": "below_normal",    # below_normal | idle | normal

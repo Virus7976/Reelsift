@@ -108,6 +108,14 @@ write_metadata = true              # title, description, people, speech ... into
 # name can also use {subject} {what} (reelsift describe), {people} (names you gave), {take} (1, 2 ... if taken).
 # Example: name = "{yyyy}/{yyyy}-{mm}/{date}_{subject}_{people}_{what}_v{take}"
 
+[worker]
+# `reelsift worker`: encode videos for a media hub (a home server) on this computer's graphics card.
+# Join once with `reelsift worker enroll --hub URL --code CODE`; the key it gets stays in the workdir, not here.
+# Priority, pausing for games and keep-awake come from [compress].
+name = ""                 # what this computer is called on the hub (empty: the computer's name)
+encoders = []             # only these, best first (empty: every HEVC encoder that works here)
+scratch = ""              # temporary files (empty: <workdir>/worker); room for one video and its encode
+
 [people]
 known = "~/Reelsift/People"        # one folder per person with a few photos; matching groups are named for you
 guess_at = 0.40                    # offer a name from this similarity ...

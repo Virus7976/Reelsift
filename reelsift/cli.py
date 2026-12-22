@@ -174,6 +174,18 @@ def cmd_doctor(a):
         import onnxruntime as ort
         from . import media
         print(f"ok  AI extra installed; will run on: {media.providers()[0]}")
+        from importlib import metadata
+        have = set()
+        for d in ("onnxruntime", "onnxruntime-directml", "onnxruntime-gpu"):
+            try:
+                metadata.version(d); have.add(d)
+            except metadata.PackageNotFoundError:
+                pass
+        gpu = have - {"onnxruntime"}
+        if "onnxruntime" in have and gpu:   # e.g. speech to text pulled in the CPU build over the graphics-card one
+            g = sorted(gpu)[0]
+            print(f"--  the CPU onnxruntime is installed next to {g} and may hide the graphics card. Fix: "
+                  f"pip uninstall onnxruntime && pip install --force-reinstall --no-deps {g}")
     except ImportError:
         print("--  AI extra not installed (checksum duplicates only): pip install \"reelsift[ai]\"")
     from . import devices

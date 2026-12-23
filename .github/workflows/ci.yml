@@ -1,6 +1,8 @@
 name: Tests
 
-# Every push and pull request: the Python tests on Windows, macOS and Linux, and the phone app's tests.
+# Pull requests: the Python tests on Linux and Windows (Python 3.13), quick. macOS runs too but nothing waits for
+# it (Mac runners are scarce and often queue for a long time). The phone app's tests run when the app changed.
+# Pushes to main (every merge): the full set, all systems and both Pythons, macOS included.
 on:
   push:
     branches: ['main']
@@ -10,12 +12,30 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.diff.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "android=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(android/|\.github/)'; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+          fi
+
   python:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ['3.10', '3.13']
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+        python: ${{ github.event_name == 'pull_request' && fromJSON('["3.13"]') || fromJSON('["3.10","3.13"]') }}
         exclude:
           # Mac runners are scarce; the oldest Python is covered on Linux and Windows.
           - os: macos-latest
@@ -40,7 +60,25 @@ jobs:
       - run: python -m pytest -q
       - run: reelsift doctor
 
+  # On a pull request: macOS too, but it never holds up a merge (it isn't a required check, and a red or queued
+  # result here is looked at before the next release, when main runs it for real).
+  python-macos:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: brew install ffmpeg > /dev/null && ffmpeg -version | head -1
+      - run: python -m pip install -q -e ".[dev]"
+      - run: python -m pytest -q
+
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -37,6 +37,8 @@ shared list of what is planned, what is being done, and by whom. Keep it current
 - When a pull request's tests all pass, merge it yourself. Do not ask the owner first.
 - Tests not green: fix them, or comment on the issue why it is stuck. Never merge red.
 - A test job that never started (no runner free) is not a failure: run it again, then merge when it passes.
+- On a pull request, the macOS job (`python-macos`) is only for information: merge without waiting for it. A
+  merge runs the full set on `main`, macOS included; if that's red on macOS, open a bug before the next release.
 
 ## Never
 

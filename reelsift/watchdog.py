@@ -207,6 +207,15 @@ def run_child() -> None:
 
 
 # ---- the watchdog itself
+def console_ok() -> bool:
+    """True when this process has a console (or other output) worth passing on to the worker."""
+    try:
+        return sys.stdout is not None and sys.stdout.fileno() >= 0
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+# ---- the watchdog itself
 def child_cmd() -> list[str]:
     from .autostart import _cmd
     return _cmd("worker")
@@ -228,7 +237,11 @@ class Watchdog:
             pass
         env = {**os.environ, ENV: "1"}
         kw = {"creationflags": NO_WINDOW} if WINDOWS else {}
-        return subprocess.Popen(self.cmd, env=env, stdin=subprocess.DEVNULL, stderr=open(errs, "ab"), **kw)  # noqa: SIM115
+        # Without a console (Windows, started in the background) the worker must not inherit our missing one:
+        # printing to it fails with "Invalid argument". Give it nowhere instead; worker.log has everything.
+        out = None if console_ok() else subprocess.DEVNULL
+        return subprocess.Popen(self.cmd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=open(errs, "ab"),  # noqa: SIM115
+                                **kw)
 
     def wait_before_next(self, seconds: float) -> bool:
         """Wait, unless asked to stop (False) or to start again now (True, early)."""

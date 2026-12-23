@@ -35,11 +35,14 @@ def models_dir() -> str: return wpath("models")
 
 def log(*msg, file: str = "reelsift.log") -> None:
     line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  " + " ".join(str(m) for m in msg)
-    print(line, flush=True)
     try:
-        with open(wpath(file), "a", encoding="utf-8") as f:
+        with open(wpath(file), "a", encoding="utf-8") as f:     # the file first: it's what matters
             f.write(line + "\n")
     except OSError:
+        pass
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):   # no usable console (started in the background on Windows): the file has it
         pass
 
 

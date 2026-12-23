@@ -187,3 +187,32 @@ def test_stopped_but_the_hub_can_get_the_log(setup):  # noqa: F811
     d.waits = (0,)
     assert d.run() == 0
     assert "log" in [r["kind"] for r in hub.reports]
+
+
+# ---- no console (Windows, started in the background at sign-in)
+def test_logging_survives_a_broken_console(setup, monkeypatch):  # noqa: F811
+    setup(files=())
+
+    class Broken:
+        def write(self, s):
+            raise OSError(22, "Invalid argument")
+
+        def flush(self):
+            raise OSError(22, "Invalid argument")
+    monkeypatch.setattr(sys, "stdout", Broken())
+    worker.say("still written down")
+    assert "still written down" in open(wpath("worker.log")).read()
+
+
+def test_no_console_is_passed_on_as_nowhere(setup, monkeypatch):  # noqa: F811
+    setup(files=())
+    seen = {}
+    real = watchdog.subprocess.Popen
+
+    def popen(cmd, **kw):
+        seen.update(kw)
+        return real(cmd, **kw)
+    monkeypatch.setattr(watchdog.subprocess, "Popen", popen)
+    monkeypatch.setattr(sys, "stdout", None)
+    assert dog([0]).run() == 0
+    assert seen["stdout"] == watchdog.subprocess.DEVNULL

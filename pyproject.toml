@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reelsift"
-version = "1.2.3"
+version = "1.3.0"
 description = "Find the footage worth keeping, drop the copies, compress the rest. Local, private, reviewable from your phone."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -34,7 +34,7 @@ ai-directml = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-he
 ai-cuda = ["av>=12", "opencv-python-headless>=4.8", "pillow>=10", "pillow-heif>=0.16", "onnxruntime-gpu>=1.17"]
 # Speech to text for `reelsift describe` (descriptions themselves use Ollama, installed separately).
 describe = ["faster-whisper>=1.0"]
-dev = ["pytest>=8", "build>=1"]
+dev = ["pytest>=8", "build>=1", "pillow>=10"]
 
 [project.scripts]
 reelsift = "reelsift.cli:main"

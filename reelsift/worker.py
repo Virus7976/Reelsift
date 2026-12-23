@@ -37,8 +37,8 @@ import urllib.request
 
 from . import __version__, selfupdate
 from .config import cfg, expand
-from . import watchdog
-from .util import NO_WINDOW, WINDOWS, find_tool, keep_awake, log, tls, wpath
+from . import keepawake, watchdog
+from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
 CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit, for a hub behind a tunnel)
@@ -358,6 +358,7 @@ class Worker:
         self.errors = 0             # hub problems in a row
         self.problem = ""           # the latest one, sent with the heartbeat until the hub answers again
         self.beating = False
+        self.awake = keepawake.KeepAwake(allowed_here=bool(cfg()["compress"]["keep_awake"]))
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self) -> None:
@@ -365,11 +366,12 @@ class Worker:
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
-                                 "caps": {**caps(self.encoders, self.analyse),
+                                 "caps": {**caps(self.encoders, self.analyse), "awake": self.awake.status,
                                           **({"problem": self.problem} if self.problem else {})}},
                                 wait_busy=False)
         if code == 200 and isinstance(r, dict):
             self.want = r.get("reelsift")
+            self.awake.set_hub(r.get("keep_awake"))
             c = r.get("command")
             if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update", "send_log") \
                     and c["id"] != selfupdate.done_command():
@@ -414,6 +416,13 @@ class Worker:
         if not self.beating:
             self.beating = True
             threading.Thread(target=self.heartbeats, daemon=True).start()
+        self.awake.start()
+        try:
+            self.loop(once)
+        finally:
+            self.awake.stop()
+
+    def loop(self, once=False) -> None:
         while not self.stopping:
             if os.path.exists(wpath("STOP")):
                 _remove(wpath("STOP"))      # done with it: the next start (or sign-in) must not stop again
@@ -474,11 +483,15 @@ class Worker:
         """Start again (same code, or newly installed code). If starting again fails, carry on as we are."""
         say(f"restarting: {why}")
         self.stopping = True
+        self.awake.stop()               # let go first: the new process decides again (a restart may replace this one)
         try:
             selfupdate.restart()
         except Exception as e:  # noqa: BLE001 - never end up stopped because a restart went wrong
             say(f"couldn't restart ({type(e).__name__}: {e}); carrying on")
             self.stopping = False
+            hub, self.awake = self.awake.hub, keepawake.KeepAwake(allowed_here=self.awake.allowed_here)
+            self.awake.hub = hub
+            self.awake.start()
             return False
         return True                     # only reached in tests, where restart is stood in
 
@@ -527,9 +540,7 @@ class Worker:
         src = os.path.join(d, f"{jid}-in{job['ext']}")
         out = os.path.join(d, f"{jid}-out{job['ext']}")
         say(f"job {jid}: {job['src_name']} ({job.get('reason', '')}) with {job['encoder']}")
-        awake = cfg()["compress"]["keep_awake"]
-        if awake:
-            keep_awake(True)
+        self.awake.work_started()
         t0 = time.time()
         try:
             self.download(job, src)
@@ -543,8 +554,7 @@ class Worker:
             say(f"job {jid}: failed: {msg}")
             self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/fail", {"error": msg[:400]})
         finally:
-            if awake:
-                keep_awake(False)
+            self.awake.work_ended()
             for p in (src, out):
                 try:
                     os.remove(p)
@@ -714,9 +724,7 @@ class Worker:
     def do_batch(self, job: dict) -> None:
         jid, files = job["job_id"], job["files"]
         say(f"batch {jid}: looking at {len(files)} {'file' if len(files) == 1 else 'files'}")
-        awake = cfg()["compress"]["keep_awake"]
-        if awake:
-            keep_awake(True)
+        self.awake.work_started()
         t0, done, nfaces = time.time(), 0, 0
         try:
             if self.analyser is None:
@@ -758,8 +766,7 @@ class Worker:
         except Exception as e:  # noqa: BLE001 - the models wouldn't load, say: the rest goes back to the hub
             say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
         finally:
-            if awake:
-                keep_awake(False)
+            self.awake.work_ended()
         self.hub.call("POST", job["done"])
 
     def fetch(self, path_on_hub, dst) -> str:

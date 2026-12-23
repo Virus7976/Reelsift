@@ -346,16 +346,20 @@ def apply(version: str, current: str = __version__) -> bool:
 def restart() -> None:
     """Start again on the newly installed code, with the same arguments."""
     argv = [sys.executable, "-m", "reelsift", *sys.argv[1:]]
-    say("update: restarting")
     for stream in (sys.stdout, sys.stderr):     # None when started without a console (Windows, at sign-in)
         if stream is not None:
             try:
                 stream.flush()
             except (OSError, ValueError):
                 pass
+    from . import watchdog
+    if watchdog.watched():      # the watchdog starts everything again, itself included, on the new code
+        watchdog.child_exit(watchdog.RESTART)
+    say("starting again")
     if WINDOWS:     # no exec on Windows: start the new one detached, then leave
         from .compress import SingleInstance
         SingleInstance("worker").release()      # the new one must be able to take the worker lock
+        SingleInstance("watchdog").release()
         subprocess.Popen(argv, creationflags=0x00000008 | 0x00000200 | NO_WINDOW, close_fds=True)
         os._exit(0)
     os.execv(sys.executable, argv)

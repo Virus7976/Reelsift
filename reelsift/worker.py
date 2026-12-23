@@ -37,6 +37,7 @@ import urllib.request
 
 from . import __version__, selfupdate
 from .config import cfg, expand
+from . import watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, keep_awake, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
@@ -312,9 +313,14 @@ class Worker:
         if code == 200 and isinstance(r, dict):
             self.want = r.get("reelsift")
             c = r.get("command")
-            if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update") \
+            if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update", "send_log") \
                     and c["id"] != selfupdate.done_command():
-                self.command = c
+                if c["do"] == "send_log":       # right away, even during a job: it doesn't disturb it
+                    selfupdate.note_command(c["id"])
+                    watchdog.write_report("log", "the log, as the hub asked", watchdog.logs_text())
+                else:
+                    self.command = c
+            watchdog.send_outbox(self.hub)      # crash reports from before, until the hub confirms them
         if code == 401:
             self.stopping = True
             raise SystemExit("The hub doesn't know this computer any more (removed or disabled): enrol it again.")
@@ -830,11 +836,11 @@ def _remove(p) -> None:
         pass
 
 
-def running_pid() -> int | None:
-    """The worker running on this computer, if any (from its lock file)."""
+def running_pid(lock: str = "worker") -> int | None:
+    """The worker (or its watchdog) running on this computer, if any (from its lock file)."""
     try:
         import psutil
-        pid = int(open(wpath("worker.lock")).read().strip() or 0)
+        pid = int(open(wpath(f"{lock}.lock")).read().strip() or 0)
         if pid and psutil.pid_exists(pid):
             name = psutil.Process(pid).name().lower()
             if "python" in name or "reelsift" in name:
@@ -858,8 +864,9 @@ def start_background() -> None:
 
 
 def console(action: str) -> None:
-    """reelsift worker start | stop | restart, from any console on this computer."""
-    pid = running_pid()
+    """reelsift worker start | stop | restart, from any console on this computer. The STOP and RESTART files reach
+    the worker between jobs, or its watchdog while it waits to start the worker again after a crash."""
+    pid = running_pid() or running_pid("watchdog")
     if action == "start":
         if pid:
             print(f"The worker is already running (process {pid})."); return

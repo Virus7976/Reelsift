@@ -177,8 +177,11 @@ def cmd_worker(a):
         worker.status()
     elif a.action in ("start", "stop", "restart"):
         worker.console(a.action)
+    elif a.once:
+        worker.main(once=True)
     else:
-        worker.main(once=a.once)
+        from . import watchdog      # the worker runs under a watchdog that starts it again after a crash
+        watchdog.run_child() if watchdog.watched() else watchdog.main()
 
 
 def cmd_doctor(a):

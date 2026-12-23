@@ -327,13 +327,13 @@ def test_console_start_stop_restart(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(worker, "wpath", lambda name: str(tmp_path / name))
     started = []
     monkeypatch.setattr(worker, "start_background", lambda: started.append(1))
-    monkeypatch.setattr(worker, "running_pid", lambda: None)
+    monkeypatch.setattr(worker, "running_pid", lambda lock="worker": None)
     worker.console("restart")                               # not running: just start it
     worker.console("start")
     assert started == [1, 1]
     worker.console("stop")
     assert "isn't running" in capsys.readouterr().out
-    monkeypatch.setattr(worker, "running_pid", lambda: 4242)
+    monkeypatch.setattr(worker, "running_pid", lambda lock="worker": 4242)
     worker.console("start")
     worker.console("restart")
     worker.console("stop")

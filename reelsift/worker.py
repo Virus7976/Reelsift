@@ -37,7 +37,7 @@ import urllib.request
 
 from . import __version__, selfupdate
 from .config import cfg, expand
-from .util import NO_WINDOW, find_tool, keep_awake, log, tls, wpath
+from .util import NO_WINDOW, WINDOWS, find_tool, keep_awake, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
 CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit, for a hub behind a tunnel)
@@ -192,12 +192,63 @@ def gpu_name() -> str:
     return ""
 
 
+def idle_seconds() -> float | None:
+    """Seconds since the last keyboard or mouse input (Windows only; None elsewhere or if it can't be read)."""
+    if not WINDOWS:
+        return None
+    try:
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        li = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+            return None
+        return max(0.0, ((ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def load() -> dict:
+    """How the computer is doing, for the hub's pages: CPU %, memory, scratch disk, GPU (NVIDIA), idle time.
+    Only numbers; anything that can't be read is left out."""
+    out = {}
+    try:
+        import psutil
+        out["cpu"] = psutil.cpu_percent(interval=None)       # since the last check-in (the first one says 0)
+        vm = psutil.virtual_memory()
+        out["ram_used"], out["ram_total"] = vm.total - vm.available, vm.total
+        out["cores"] = psutil.cpu_count()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        du = shutil.disk_usage(scratch())
+        out["disk_free"], out["disk_total"] = du.free, du.total
+    except OSError:
+        pass
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            line = subprocess.run([smi, "--query-gpu=utilization.gpu,memory.used,memory.total",
+                                   "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+                                  creationflags=NO_WINDOW).stdout.strip().splitlines()[0]
+            g, mu, mt = (float(x) for x in line.split(","))
+            out["gpu"], out["gpu_mem_used"], out["gpu_mem_total"] = g, mu * 2 ** 20, mt * 2 ** 20
+        except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
+            pass
+    idle = idle_seconds()
+    if idle is not None:
+        out["idle_s"] = round(idle)
+    return out
+
+
 def caps(encoders: list[str], analyse: dict | None = None) -> dict:
     c = {"encoders": encoders, "gpu": gpu_name(), "os": f"{platform.system()} {platform.release()}",
          "scratch_free": shutil.disk_usage(scratch()).free, "app": version()}
     if analyse:
         c["analyse"] = analyse
     c["update"] = selfupdate.status() if cfg()["worker"]["auto_update"] else "automatic updates are off here"
+    c["load"] = load()
     return c
 
 
@@ -753,6 +804,7 @@ def main(once=False) -> None:
         raise SystemExit("ffmpeg is needed: https://ffmpeg.org/download.html (or: winget install ffmpeg)")
     from .compress import SingleInstance
     selfupdate.clean_old_exes()
+    selfupdate.forget_old_failures()
     lock = SingleInstance("worker")
     if not lock.acquire():
         print("The worker is already running on this computer (`reelsift worker status` shows it)."); return

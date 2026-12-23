@@ -142,3 +142,16 @@ def test_check_in_says_how_the_computer_is_doing(tmp_path):
     assert all(isinstance(v, (int, float)) for k, v in ld.items() if k != "drives")   # numbers only
     for dr in ld.get("drives", []):                                         # and each drive: a name and sizes
         assert set(dr) <= {"name", "free", "total", "scratch"} and dr["total"] >= dr["free"] >= 0
+
+
+def test_the_hub_says_whether_to_keep_the_computer_awake(hub, monkeypatch):
+    w = worker.Worker()
+    sent = []
+
+    def call(m, p, body=None, **kw):
+        sent.append(body)
+        return 200, {"ok": True, "keep_awake": {"on": True, "after_min": 45}}
+    monkeypatch.setattr(w.hub, "call", call)
+    w.heartbeat()
+    assert w.awake.hub == {"on": True, "after_min": 45}
+    assert sent[0]["caps"]["awake"] == "sleep allowed"

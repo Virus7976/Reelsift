@@ -1,0 +1,266 @@
+"""Keep `reelsift worker` up to date: the hub says which version it wants, the release comes from GitHub.
+
+The hub's heartbeat reply carries `reelsift`: "latest", a version like "1.2.0", or "off". Between jobs the worker
+compares that with what it runs. To change, it installs the release's tag archive from this repo (the same one
+install.sh / install.ps1 use) with the extras already installed, checks the new version starts, and restarts on it.
+If it doesn't start, the old version goes back and the failed one isn't tried again. Code never comes from the hub.
+A developer (editable) install never updates itself.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from importlib import metadata
+
+from . import __version__
+from .util import NO_WINDOW, WINDOWS, log, wpath
+
+REPO = "Virus7976/Reelsift"
+LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+LATEST_EVERY = 3600              # look up "latest" at most this often
+PIP_TIMEOUT = 15 * 60
+_VERSION = re.compile(r"^\d+(\.\d+){1,3}$")
+_latest: tuple[float, str] = (0.0, "")
+
+
+def say(*a):
+    log(*a, file="worker.log")
+
+
+def parse(v: str) -> tuple:
+    return tuple(int(x) for x in v.split(".")) if _VERSION.match(v or "") else ()
+
+
+def install_kind() -> str:
+    """"editable" for a developer checkout, "pip" for a normal install, "" if Reelsift isn't installed as a package."""
+    try:
+        dist = metadata.distribution("reelsift")
+    except metadata.PackageNotFoundError:
+        return ""
+    try:
+        direct = json.loads(dist.read_text("direct_url.json") or "{}")
+    except ValueError:
+        direct = {}
+    return "editable" if direct.get("dir_info", {}).get("editable") else "pip"
+
+
+def extras() -> str:
+    """The extras installed now, so an update keeps them: "[ai-cuda,describe]" or ""."""
+    def have(name):
+        try:
+            metadata.version(name)
+            return True
+        except metadata.PackageNotFoundError:
+            return False
+    out = []
+    if have("onnxruntime-gpu"):
+        out.append("ai-cuda")
+    elif have("onnxruntime-directml"):
+        out.append("ai-directml")
+    elif have("onnxruntime"):
+        out.append("ai")
+    if have("faster-whisper"):
+        out.append("describe")
+    return f"[{','.join(out)}]" if out else ""
+
+
+def latest() -> str:
+    """The newest release's version, looked up at most hourly ("" when GitHub can't be reached)."""
+    global _latest
+    at, v = _latest
+    if v and time.time() - at < LATEST_EVERY:
+        return v
+    try:
+        req = urllib.request.Request(LATEST_URL, headers={"Accept": "application/vnd.github+json",
+                                                          "User-Agent": f"reelsift/{__version__}"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            tag = json.load(r).get("tag_name", "")
+    except Exception as e:  # noqa: BLE001 - try again next hour
+        say(f"update: couldn't look up the latest release: {e}")
+        _latest = (time.time(), "")
+        return ""
+    v = tag[1:] if tag.startswith("v") else tag
+    _latest = (time.time(), v if parse(v) else "")
+    return _latest[1]
+
+
+def _state() -> dict:
+    try:
+        with open(wpath("update.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(st: dict) -> None:
+    tmp = wpath("update.json") + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, wpath("update.json"))
+
+
+def target(want: str | None, current: str = __version__) -> str:
+    """The version to change to now, or "". "latest" only ever moves forward; a pinned version is followed either way."""
+    want = (want or "").strip()
+    if not want or want == "off":
+        return ""
+    v = latest() if want == "latest" else want
+    if not parse(v) or v == current:
+        return ""
+    if want == "latest" and parse(v) <= parse(current):
+        return ""
+    if v in _state().get("failed", {}):
+        return ""
+    return v
+
+
+def status() -> str:
+    """For the hub's Workers page: why this computer isn't updating, or what went wrong last."""
+    kind = install_kind()
+    if kind == "editable":
+        return "developer install: updates by pulling"
+    if kind != "pip":
+        return "not installed as a package: can't update itself"
+    failed = _state().get("failed", {})
+    if failed:
+        v = max(failed, key=parse)
+        return f"update to {v} failed: {failed[v]}"[:300]
+    return ""
+
+
+def can_update() -> bool:
+    return install_kind() == "pip"
+
+
+def _pip(version: str) -> subprocess.CompletedProcess:
+    src = f"reelsift{extras()} @ https://github.com/{REPO}/archive/refs/tags/v{version}.zip"
+    return subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check",
+                           "--upgrade", src], capture_output=True, text=True, timeout=PIP_TIMEOUT,
+                          creationflags=NO_WINDOW)
+
+
+def _runs(version: str, worker: bool = True) -> bool:
+    """Does the installed Reelsift start, and is it the version we wanted? (A fresh process: new code.)
+    worker: also check the worker loads (always for an update; going back, the old version just has to run)."""
+    try:
+        r = subprocess.run([sys.executable, "-m", "reelsift", "--version"], capture_output=True, text=True,
+                           timeout=120, creationflags=NO_WINDOW)
+        if r.returncode or r.stdout.split()[-1:] != [version]:
+            return False
+        if not worker:
+            return True
+        r = subprocess.run([sys.executable, "-c", "import reelsift.worker"], capture_output=True, text=True,
+                           timeout=120, creationflags=NO_WINDOW)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _installed_dirs() -> list[str]:
+    """Reelsift's package folder and its .dist-info folder, as installed now."""
+    dist = metadata.distribution("reelsift")
+    pkg = str(dist.locate_file("reelsift"))
+    info = {str(dist.locate_file(f).parent) for f in (dist.files or []) if f.parent.name.endswith(".dist-info")}
+    return [d for d in [pkg, *sorted(info)] if os.path.isdir(d)]
+
+
+def _backup() -> str:
+    """Copy the installed Reelsift aside, so it can go back without the internet. "" if that isn't possible."""
+    dst = wpath("update-backup")
+    shutil.rmtree(dst, ignore_errors=True)
+    try:
+        dirs = _installed_dirs()
+        # only a normal install, whose package and .dist-info sit side by side in site-packages (never a checkout)
+        if install_kind() != "pip" or len(dirs) != 2 or os.path.dirname(dirs[0]) != os.path.dirname(dirs[1]):
+            return ""
+        os.makedirs(dst)
+        for d in dirs:
+            shutil.copytree(d, os.path.join(dst, os.path.basename(d)),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        with open(os.path.join(dst, "from.json"), "w", encoding="utf-8") as f:
+            json.dump(dirs, f)
+        return dst
+    except (OSError, metadata.PackageNotFoundError):
+        shutil.rmtree(dst, ignore_errors=True)
+        return ""
+
+
+def _restore(backup: str) -> None:
+    """Put the copied Reelsift back in place of whatever is installed now."""
+    with open(os.path.join(backup, "from.json"), encoding="utf-8") as f:
+        dirs = json.load(f)
+    try:
+        now = _installed_dirs()
+    except metadata.PackageNotFoundError:
+        now = []
+    for d in now:
+        shutil.rmtree(d, ignore_errors=True)
+    for d in dirs:
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(os.path.join(backup, os.path.basename(d)), d)
+
+
+def _put_back(backup: str, current: str) -> bool:
+    if backup:
+        try:
+            _restore(backup)
+            if _runs(current, worker=False):
+                return True
+        except OSError as e:
+            say(f"update: copying {current} back failed ({e}); downloading it again")
+    try:
+        r = _pip(current)
+        return not r.returncode and _runs(current, worker=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def apply(version: str, current: str = __version__) -> bool:
+    """Install `version`; True if it's installed and starts. On any trouble the old version is put back."""
+    st = _state()
+    say(f"update: {current} -> {version} (from GitHub, {REPO} v{version}{', ' + extras() if extras() else ''})")
+    why = ""
+    backup = _backup()
+    try:
+        r = _pip(version)
+        if r.returncode:
+            why = (r.stderr.strip().splitlines() or ["pip failed"])[-1]
+            if "404" in why:
+                why = f"there's no release v{version} on GitHub"
+        elif not _runs(version):
+            why = "the new version didn't start"
+    except subprocess.TimeoutExpired:
+        why = "pip took too long"
+    except OSError as e:
+        why = str(e)
+    if not why:
+        st.pop("failed", None)
+        st["updated"] = {"from": current, "to": version, "at": time.time()}
+        _save(st)
+        if backup:
+            shutil.rmtree(backup, ignore_errors=True)
+        say(f"update: {version} installed and starts")
+        return True
+    say(f"update: {version} failed ({why}); putting {current} back")
+    st.setdefault("failed", {})[version] = why[:200]
+    _save(st)
+    ok = _put_back(backup, current)
+    say(f"update: {current} {'is back' if ok else 'could NOT be put back: reinstall Reelsift by hand'}")
+    return False
+
+
+def restart() -> None:
+    """Start again on the newly installed code, with the same arguments."""
+    argv = [sys.executable, "-m", "reelsift", *sys.argv[1:]]
+    say("update: restarting")
+    sys.stdout.flush(); sys.stderr.flush()
+    if WINDOWS:     # no exec on Windows: start the new one detached, then leave
+        subprocess.Popen(argv, creationflags=0x00000008 | 0x00000200 | NO_WINDOW, close_fds=True)
+        os._exit(0)
+    os.execv(sys.executable, argv)

@@ -210,6 +210,61 @@ def idle_seconds() -> float | None:
         return None
 
 
+_DRIVES = (0.0, [])
+DRIVES_EVERY = 600          # read the drives at most every 10 minutes: reading one wakes a sleeping disk
+_SKIP_FS = {"squashfs", "tmpfs", "devtmpfs", "overlay", "proc", "sysfs", "cgroup", "cgroup2", "autofs", "devfs",
+            "iso9660", "udf", "efivarfs", "fuse.portal", "nsfs", "tracefs", "ramfs"}
+
+
+def drives() -> list[dict]:
+    """Every local drive: [{"name": "C:" or "/home", "free": bytes, "total": bytes, "scratch": True for the one the
+    worker uses}], biggest first. Network shares, CD/DVD drives, system and tiny partitions are left out, and a drive
+    mounted in several places (btrfs subvolumes, macOS's system volumes) counts once."""
+    global _DRIVES
+    at, cached = _DRIVES
+    if at and time.time() - at < DRIVES_EVERY:
+        return cached
+    out = []
+    try:
+        import psutil
+        try:
+            sc = os.path.realpath(scratch())
+        except OSError:
+            sc = ""
+        seen, best = set(), None
+        for p in psutil.disk_partitions(all=False):
+            opts = (p.opts or "").lower()
+            if WINDOWS and ("cdrom" in opts or "remote" in opts or not p.fstype):
+                continue
+            if not WINDOWS and (p.fstype in _SKIP_FS or not p.device.startswith("/dev/")
+                                or p.mountpoint.startswith(("/boot", "/snap", "/System/Volumes/", "/private/var/vm"))
+                                or "/.snapshots" in p.mountpoint):
+                continue
+            try:
+                du = shutil.disk_usage(p.mountpoint)
+            except OSError:
+                continue
+            if du.total < 2 * 1024 ** 3:
+                continue
+            key = (p.device, du.total) if not WINDOWS else p.mountpoint
+            if key in seen:
+                continue
+            seen.add(key)
+            name = p.mountpoint.rstrip("\\") if WINDOWS else p.mountpoint
+            out.append({"name": name, "free": du.free, "total": du.total})
+            norm = lambda x: x.replace("\\", "/").rstrip("/").lower() + "/"
+            if sc and norm(sc).startswith(norm(p.mountpoint)) and (best is None or len(p.mountpoint) > len(best["mp"])):
+                best = {"mp": p.mountpoint, "i": len(out) - 1}
+        if best is not None:
+            out[best["i"]]["scratch"] = True
+        out.sort(key=lambda x: -x["total"])
+        out = out[:12]
+    except Exception:  # noqa: BLE001 - no psutil, or a drive that can't be read: send what we have
+        pass
+    _DRIVES = (time.time(), out)
+    return out
+
+
 def load() -> dict:
     """How the computer is doing, for the hub's pages: CPU %, memory, scratch disk, GPU (NVIDIA), idle time.
     Only numbers; anything that can't be read is left out."""
@@ -227,6 +282,9 @@ def load() -> dict:
         out["disk_free"], out["disk_total"] = du.free, du.total
     except OSError:
         pass
+    d = drives()
+    if d:
+        out["drives"] = d
     smi = shutil.which("nvidia-smi")
     if smi:
         try:

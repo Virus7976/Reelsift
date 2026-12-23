@@ -295,6 +295,7 @@ class Worker:
         self.proc = None
         self.gaming_since_clear = None
         self.want = None            # the Reelsift version the hub wants here ("latest", "1.2.0", "off")
+        self.command = None         # a command from the hub, carried out between jobs: {"id": n, "do": "restart"|"update"}
         self.errors = 0             # hub problems in a row
         self.problem = ""           # the latest one, sent with the heartbeat until the hub answers again
         self.beating = False
@@ -304,11 +305,16 @@ class Worker:
         st, why = state()
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
+                                 "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, self.analyse),
                                           **({"problem": self.problem} if self.problem else {})}},
                                 wait_busy=False)
         if code == 200 and isinstance(r, dict):
             self.want = r.get("reelsift")
+            c = r.get("command")
+            if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update") \
+                    and c["id"] != selfupdate.done_command():
+                self.command = c
         if code == 401:
             self.stopping = True
             raise SystemExit("The hub doesn't know this computer any more (removed or disabled): enrol it again.")
@@ -346,7 +352,12 @@ class Worker:
             threading.Thread(target=self.heartbeats, daemon=True).start()
         while not self.stopping:
             if os.path.exists(wpath("STOP")):
+                _remove(wpath("STOP"))      # done with it: the next start (or sign-in) must not stop again
                 say("STOP found - stopping"); break
+            if os.path.exists(wpath("RESTART")):
+                _remove(wpath("RESTART"))
+                if self.restart("asked from this computer (reelsift worker restart)"):
+                    return
             job = None
             try:
                 if state()[0] == "available":
@@ -371,14 +382,45 @@ class Worker:
                 continue
             if once:
                 break
-            if not job and self.update_now():
+            if self.do_command():
+                return
+            if self.update_now():           # between any two jobs, so a busy worker still updates
                 return
             if not job:
                 self.pause(IDLE_POLL_SEC)
 
+    def do_command(self) -> bool:
+        """Carry out the hub's command, if there is one. True when this worker is going away (restarting)."""
+        c, self.command = self.command, None
+        if not c:
+            return False
+        selfupdate.note_command(c["id"])
+        if c["do"] == "restart":
+            return self.restart("the hub asked for it")
+        say("the hub asked to update now")
+        selfupdate.forget_latest()
+        if self.update_now():
+            return True
+        why = selfupdate.status() if cfg()["worker"]["auto_update"] else "automatic updates are off here"
+        say(f"update: nothing to install ({why or 'already on the version the hub wants'})")
+        self.heartbeat()
+        return False
+
+    def restart(self, why: str) -> bool:
+        """Start again (same code, or newly installed code). If starting again fails, carry on as we are."""
+        say(f"restarting: {why}")
+        self.stopping = True
+        try:
+            selfupdate.restart()
+        except Exception as e:  # noqa: BLE001 - never end up stopped because a restart went wrong
+            say(f"couldn't restart ({type(e).__name__}: {e}); carrying on")
+            self.stopping = False
+            return False
+        return True                     # only reached in tests, where restart is stood in
+
     def pause(self, seconds: float) -> None:
         for _ in range(int(seconds)):
-            if self.stopping or os.path.exists(wpath("STOP")):
+            if self.stopping or self.command or os.path.exists(wpath("STOP")) or os.path.exists(wpath("RESTART")):
                 break
             time.sleep(1)
 
@@ -411,9 +453,7 @@ class Worker:
         if not v:
             return False
         if selfupdate.apply(v):
-            self.stopping = True
-            selfupdate.restart()
-            return True         # only reached in tests, where restart is stood in
+            return self.restart(f"{v} is installed")
         self.heartbeat()        # tell the hub it failed (caps.update)
         return False
 
@@ -781,6 +821,59 @@ def switch(what: str, on: bool) -> None:
            ("editing", False): "Editing off: taking jobs again.",
            ("paused", True): "Paused: no new jobs until 'reelsift worker resume'.",
            ("paused", False): "Resumed: taking jobs again."}[(what, on)])
+
+
+def _remove(p) -> None:
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def running_pid() -> int | None:
+    """The worker running on this computer, if any (from its lock file)."""
+    try:
+        import psutil
+        pid = int(open(wpath("worker.lock")).read().strip() or 0)
+        if pid and psutil.pid_exists(pid):
+            name = psutil.Process(pid).name().lower()
+            if "python" in name or "reelsift" in name:
+                return pid
+    except (ImportError, OSError, ValueError, Exception):  # noqa: BLE001 - no lock, no psutil, process gone
+        pass
+    return None
+
+
+def start_background() -> None:
+    """Start the worker detached from this console (it keeps running when the window closes)."""
+    from .autostart import _cmd
+    _remove(wpath("STOP"))
+    cmd = _cmd("worker")
+    if WINDOWS:
+        subprocess.Popen(cmd, creationflags=0x00000008 | 0x00000200 | NO_WINDOW, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(cmd, start_new_session=True, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def console(action: str) -> None:
+    """reelsift worker start | stop | restart, from any console on this computer."""
+    pid = running_pid()
+    if action == "start":
+        if pid:
+            print(f"The worker is already running (process {pid})."); return
+        start_background(); print("The worker is starting in the background. `reelsift worker status` shows it.")
+    elif action == "stop":
+        if not pid:
+            print("The worker isn't running."); return
+        open(wpath("STOP"), "w").close()
+        print("The worker stops after its current job (it gives the rest back to the hub).")
+    elif action == "restart":
+        if not pid:
+            start_background(); print("The worker wasn't running: starting it in the background."); return
+        open(wpath("RESTART"), "w").close()
+        print("The worker restarts after its current job.")
 
 
 def status() -> None:

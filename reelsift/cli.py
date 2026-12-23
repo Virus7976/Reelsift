@@ -20,6 +20,7 @@ HELP = """\
   reelsift tidy                    show what would be moved aside (--to FOLDER --apply, --undo)
   reelsift run                     all of it, unattended: import, scan, describe, file what you already kept
   reelsift status | export | search "text" | doctor | models | autostart on|off
+  reelsift worker [start | stop | restart | status | pause | resume]
 """
 
 
@@ -174,6 +175,8 @@ def cmd_worker(a):
         worker.switch("paused", a.action == "pause")
     elif a.action == "status":
         worker.status()
+    elif a.action in ("start", "stop", "restart"):
+        worker.console(a.action)
     else:
         worker.main(once=a.once)
 
@@ -280,8 +283,10 @@ def main(argv=None):
     sub.add_parser("models", help="download the AI models now").set_defaults(fn=cmd_models)
     s = sub.add_parser("autostart", help="start compression at log-in"); s.add_argument("state", choices=["on", "off"])
     s.add_argument("--worker", action="store_true", help="the hub worker instead of compression"); s.set_defaults(fn=cmd_autostart)
-    s = sub.add_parser("worker", help="encode videos for a media hub (enroll, editing on|off, pause, resume, status)")
-    s.add_argument("action", nargs="?", default="run", choices=["run", "enroll", "editing", "pause", "resume", "status"])
+    s = sub.add_parser("worker", help="encode videos for a media hub (enroll, editing on|off, pause, resume, status, "
+                                      "start, stop, restart)")
+    s.add_argument("action", nargs="?", default="run",
+                   choices=["run", "enroll", "editing", "pause", "resume", "status", "start", "stop", "restart"])
     s.add_argument("value", nargs="?", help="on | off (for editing)")
     s.add_argument("--hub", help="the hub's address, e.g. https://hub.example.com"); s.add_argument("--code", help="one-time code from the hub")
     s.add_argument("--name", help="what this computer is called on the hub (default: its name)")

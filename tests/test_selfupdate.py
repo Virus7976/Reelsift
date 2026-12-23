@@ -243,3 +243,98 @@ def test_old_failures_are_forgotten(work, monkeypatch):
     selfupdate._save({"failed": {"1.2.1": "x", "1.4.0": "y"}})
     selfupdate.forget_old_failures(current="1.2.3")
     assert selfupdate._state()["failed"] == {"1.4.0": "y"}             # still skipped until it's fixed
+
+
+def test_restart_works_without_a_console(monkeypatch):
+    """Started at sign-in on Windows there is no console: sys.stdout and sys.stderr are None (#36)."""
+    started = []
+    monkeypatch.setattr(selfupdate.sys, "stdout", None)
+    monkeypatch.setattr(selfupdate.sys, "stderr", None)
+    monkeypatch.setattr(selfupdate, "WINDOWS", True)
+    monkeypatch.setattr(selfupdate.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+
+    class Exited(Exception):
+        pass
+
+    def fake_exit(code):
+        raise Exited(code)
+    monkeypatch.setattr(selfupdate.os, "_exit", fake_exit)
+    import reelsift.compress as compress
+    monkeypatch.setattr(compress.SingleInstance, "release", lambda self: None)
+    with pytest.raises(Exited):
+        selfupdate.restart()
+    assert started and started[0][1:3] == ["-m", "reelsift"]
+
+
+# ---- commands from the hub (Restart, Update now) and from this computer (reelsift worker restart)
+def test_the_hub_can_restart_a_worker(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True
+    hub.command = {"id": 7, "do": "restart"}
+    done = stand_in(monkeypatch)
+    monkeypatch.setattr(selfupdate, "latest", lambda: selfupdate.__version__)    # nothing newer
+    worker.main()
+    assert done["restarted"] == 1 and done["applied"] == []
+    assert selfupdate.done_command() == 7                  # remembered before restarting
+    # the restarted worker tells the hub it's done, and doesn't restart again
+    done["restarted"] = 0
+    open(worker.wpath("STOP"), "w").close()
+    worker.main()
+    assert hub.heartbeats[-1]["done_command"] == 7 and done["restarted"] == 0
+
+
+def test_update_now_looks_again_at_once(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True
+    hub.want = "latest"
+    looked = []
+    done = stand_in(monkeypatch)
+    monkeypatch.setattr(selfupdate, "forget_latest", lambda: looked.append(1))
+    hub.command = {"id": 8, "do": "update"}
+    worker.main()
+    assert looked == [1] and done == {"applied": ["99.0.0"], "restarted": 1}
+
+
+def test_a_failed_restart_carries_on(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True
+    hub.command = {"id": 9, "do": "restart"}
+    stand_in(monkeypatch)
+    monkeypatch.setattr(selfupdate, "latest", lambda: selfupdate.__version__)
+    calls = []
+
+    def broken():
+        calls.append(1)
+        open(worker.wpath("STOP"), "w").close()           # end the loop after the failed restart
+        raise OSError("no way to start a process")
+    monkeypatch.setattr(selfupdate, "restart", broken)
+    worker.main()
+    assert calls == [1]
+    assert not os.path.exists(worker.wpath("STOP"))        # the STOP file is used up, so the next start runs
+
+
+def test_restart_from_this_computer(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True
+    done = stand_in(monkeypatch)
+    monkeypatch.setattr(selfupdate, "latest", lambda: selfupdate.__version__)
+    open(worker.wpath("RESTART"), "w").close()
+    worker.main()
+    assert done["restarted"] == 1 and not os.path.exists(worker.wpath("RESTART"))
+
+
+def test_console_start_stop_restart(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(worker, "wpath", lambda name: str(tmp_path / name))
+    started = []
+    monkeypatch.setattr(worker, "start_background", lambda: started.append(1))
+    monkeypatch.setattr(worker, "running_pid", lambda: None)
+    worker.console("restart")                               # not running: just start it
+    worker.console("start")
+    assert started == [1, 1]
+    worker.console("stop")
+    assert "isn't running" in capsys.readouterr().out
+    monkeypatch.setattr(worker, "running_pid", lambda: 4242)
+    worker.console("start")
+    worker.console("restart")
+    worker.console("stop")
+    assert started == [1, 1] and (tmp_path / "RESTART").exists() and (tmp_path / "STOP").exists()

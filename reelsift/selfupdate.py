@@ -149,6 +149,25 @@ def forget_old_failures(current: str = __version__) -> None:
         _save(st)
 
 
+def forget_latest() -> None:
+    """Look the newest release up again at the next chance, instead of waiting out the hour (the hub's Update now)."""
+    global _latest
+    _latest = (0, "")
+
+
+def done_command() -> int | None:
+    """The id of the last command from the hub this computer carried out (kept across restarts)."""
+    v = _state().get("done_command")
+    return v if isinstance(v, int) else None
+
+
+def note_command(cid: int) -> None:
+    """Remember a hub command as done *before* acting on it, so a restart doesn't repeat it."""
+    st = _state()
+    st["done_command"] = cid
+    _save(st)
+
+
 def can_update() -> bool:
     return install_kind() == "pip"
 
@@ -328,7 +347,12 @@ def restart() -> None:
     """Start again on the newly installed code, with the same arguments."""
     argv = [sys.executable, "-m", "reelsift", *sys.argv[1:]]
     say("update: restarting")
-    sys.stdout.flush(); sys.stderr.flush()
+    for stream in (sys.stdout, sys.stderr):     # None when started without a console (Windows, at sign-in)
+        if stream is not None:
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
     if WINDOWS:     # no exec on Windows: start the new one detached, then leave
         from .compress import SingleInstance
         SingleInstance("worker").release()      # the new one must be able to take the worker lock

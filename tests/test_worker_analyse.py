@@ -24,6 +24,7 @@ class FakeHub:
         self.results, self.calls, self.heartbeats = [], [], []
         self.done = False
         self.want = None                # the Reelsift version this hub asks its workers for
+        self.command = None             # {"id": n, "do": "restart"|"update"}, sent with every heartbeat reply
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -58,7 +59,8 @@ class FakeHub:
                     return self.reply(401, {})
                 if self.path == "/api/v1/worker/heartbeat":
                     hub.heartbeats.append(json.loads(data))
-                    return self.reply(200, {"ok": True, **({"reelsift": hub.want} if hub.want else {})})
+                    return self.reply(200, {"ok": True, **({"reelsift": hub.want} if hub.want else {}),
+                                            **({"command": hub.command} if hub.command else {})})
                 if self.path == "/api/v1/worker/lease":
                     if hub.batch_given:
                         return self.reply(204)

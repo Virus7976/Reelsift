@@ -21,7 +21,8 @@ class FakeHub:
         self.files = list(files)
         self.batch_given = False
         self.cancel_after = None
-        self.results, self.calls, self.heartbeats = [], [], []
+        self.results, self.calls, self.heartbeats, self.reports = [], [], [], []
+        self.takes_reports = True       # an older hub doesn't know /report (404)
         self.done = False
         self.want = None                # the Reelsift version this hub asks its workers for
         self.command = None             # {"id": n, "do": "restart"|"update"}, sent with every heartbeat reply
@@ -61,6 +62,11 @@ class FakeHub:
                     hub.heartbeats.append(json.loads(data))
                     return self.reply(200, {"ok": True, **({"reelsift": hub.want} if hub.want else {}),
                                             **({"command": hub.command} if hub.command else {})})
+                if self.path == "/api/v1/worker/report":
+                    if not hub.takes_reports:
+                        return self.reply(404, {})
+                    hub.reports.append(json.loads(data))
+                    return self.reply(200, {"ok": True})
                 if self.path == "/api/v1/worker/lease":
                     if hub.batch_given:
                         return self.reply(204)

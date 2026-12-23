@@ -128,3 +128,15 @@ def test_a_busy_hub_is_waited_for_quietly(hub, monkeypatch):
     answers[:] = [503]
     code, _ = worker.Hub(hub.url, "t").call("POST", "/x", wait_busy=False)
     assert code == 503                                                   # progress notes don't wait
+
+
+def test_check_in_says_how_the_computer_is_doing(tmp_path):
+    from reelsift import config, worker
+    config.set_for_tests({"library": {"workdir": str(tmp_path / "work")}})
+    t0 = __import__("time").time()
+    c = worker.caps(["libx265"])
+    assert __import__("time").time() - t0 < 5
+    ld = c["load"]
+    assert ld["ram_total"] > ld["ram_used"] > 0 and ld["disk_total"] >= ld["disk_free"] > 0
+    assert 0 <= ld["cpu"] <= 100
+    assert all(isinstance(v, (int, float)) for v in ld.values())          # numbers only

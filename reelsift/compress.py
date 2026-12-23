@@ -538,8 +538,9 @@ def staged_size():
 
 
 class SingleInstance:
-    def __init__(self):
-        self.path = wpath("compress.lock")
+    """One of these per computer (compress, or the hub worker): a second one finds the first and stops."""
+    def __init__(self, name: str = "compress"):
+        self.path = wpath(f"{name}.lock")
 
     def acquire(self) -> bool:
         try:
@@ -557,6 +558,14 @@ class SingleInstance:
         with open(self.path, "w") as f:
             f.write(str(os.getpid()))
         return True
+
+    def release(self) -> None:
+        """Let a new process take over (a restart after an update on Windows starts the new one first)."""
+        try:
+            if int(open(self.path).read().strip() or 0) == os.getpid():
+                os.remove(self.path)
+        except (OSError, ValueError):
+            pass
 
 
 def do_job(job, log_con):

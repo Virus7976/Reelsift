@@ -643,10 +643,17 @@ def status() -> None:
 
 def main(once=False) -> None:
     if not find_tool("ffmpeg"):
+        say("ffmpeg not found: the worker can't start")
         raise SystemExit("ffmpeg is needed: https://ffmpeg.org/download.html (or: winget install ffmpeg)")
+    from .compress import SingleInstance
+    lock = SingleInstance("worker")
+    if not lock.acquire():
+        print("The worker is already running on this computer (`reelsift worker status` shows it)."); return
     w = Worker()
     try:
         w.run(once=once)
     except KeyboardInterrupt:
         say("stopping: giving the current job back to the hub")
         w.stop()
+    finally:
+        lock.release()

@@ -351,7 +351,7 @@ It is built to run unattended for days:
 - **Polite.** Runs at below-normal priority, pauses while a game is running (Steam, Epic, Riot, Minecraft and more, plus your own `pause_processes`), and resumes 3 minutes after the game closes.
 - **Proven copies.** Every copy, into staging and out to `output`, is read back off the disk and checked against its checksum. The staged file is removed only once its copy matches.
 - **Resumable.** Stop it any time. Partial files are cleaned up, and nothing is ever written over an original.
-- **Starts itself:** `reelsift autostart on` runs it at log-in (Windows Startup, a macOS LaunchAgent, or a systemd user service).
+- **Starts itself:** `reelsift autostart on` starts it now and at every log-in (Windows Startup, a macOS LaunchAgent, or a systemd user service).
 - **Hardware encoders:** set `video_codec = "hevc_nvenc"`, `"hevc_qsv"`, `"hevc_amf"` or `"hevc_videotoolbox"`. Quality then comes from `hw_crf` (default 28), passed with the right flag for that encoder. NVENC also gets adaptive quantisation and look-ahead.
 
 Something different? `video_codec = "libsvtav1"` and `crf = 32` give you AV1. `max_long_side = 3840` keeps 4K. `preset = "slow"` gives smaller files.
@@ -366,7 +366,7 @@ computer is free.
 
 ```
 reelsift worker enroll --hub https://hub.example.com --code <one-time code from the hub>
-reelsift worker                  # take jobs until stopped (reelsift autostart on --worker: at log-in)
+reelsift worker                  # take jobs until stopped (reelsift autostart on --worker: now and at log-in)
 reelsift worker editing on       # no jobs while you edit; the hub sends them to other computers
 ```
 
@@ -575,7 +575,7 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 | `reelsift export` | The whole plan as a CSV, for a spreadsheet or your own scripts |
 | `reelsift models` | Download the AI models now (for offline use later) |
 | `reelsift worker` | Encode videos for a media hub. `enroll --hub URL --code CODE`, `editing on\|off`, `pause`, `resume`, `status`, `--once` |
-| `reelsift autostart on\|off` | Run compression at log-in (`--worker`: the hub worker) |
+| `reelsift autostart on\|off` | Run compression now and at log-in (`--worker`: the hub worker); only one of each runs at a time |
 | `reelsift doctor` | Check the install: Python, ffmpeg, GPU, settings, folders |
 
 <br>

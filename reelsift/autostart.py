@@ -41,6 +41,9 @@ def enable(what: str = "compress") -> None:
     if WINDOWS:
         line = " ".join(f'"{c}"' for c in cmd)
         open(p, "w").write(f'@echo off\r\nrem Reelsift: {desc}\r\nstart "" /min {line}\r\n')
+        # the Startup folder only runs at the next sign-in: start it now too (a second copy stops by itself)
+        subprocess.Popen(cmd, creationflags=0x00000008 | 0x00000200 | 0x08000000, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif MAC:
         args = "".join(f"<string>{c}</string>" for c in cmd)
         open(p, "w").write(f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -64,7 +67,7 @@ WantedBy=default.target
 """)
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
         subprocess.run(["systemctl", "--user", "enable", "--now", NAME], check=False)
-    print(f"{label} now starts by itself at log-in ({p}).")
+    print(f"{label} is starting now, and starts by itself at log-in ({p}).")
 
 
 def disable(what: str = "compress") -> None:

@@ -222,17 +222,70 @@ def _put_back(backup: str, current: str) -> bool:
         return False
 
 
+def _scripts_dir() -> str:
+    return os.path.join(sys.prefix, "Scripts")
+
+
+def _move_exes_aside() -> list[tuple[str, str]]:
+    """Windows won't let pip overwrite reelsift.exe while it runs (`reelsift worker` started from a terminal), but a
+    running program may be renamed. Move them aside first, the way pip updates itself; they're deleted next start."""
+    if not WINDOWS:
+        return []
+    moved, stamp = [], int(time.time())
+    for name in os.listdir(_scripts_dir()) if os.path.isdir(_scripts_dir()) else []:
+        if name.lower().startswith("reelsift") and name.lower().endswith(".exe"):
+            src = os.path.join(_scripts_dir(), name)
+            dst = f"{src}.old-{stamp}"
+            try:
+                os.replace(src, dst)
+                moved.append((src, dst))
+            except OSError:
+                pass
+    return moved
+
+
+def _exes_back(moved: list[tuple[str, str]]) -> None:
+    """After a failed update: any launcher pip didn't write again comes back."""
+    for src, dst in moved:
+        if not os.path.exists(src):
+            try:
+                os.replace(dst, src)
+            except OSError:
+                pass
+
+
+def clean_old_exes() -> None:
+    """Launchers moved aside by an earlier update (in use then, free now)."""
+    if WINDOWS and os.path.isdir(_scripts_dir()):
+        for name in os.listdir(_scripts_dir()):
+            if ".exe.old-" in name.lower():
+                try:
+                    os.remove(os.path.join(_scripts_dir(), name))
+                except OSError:
+                    pass
+
+
+def _pip_error(stderr: str) -> str:
+    """The line of pip's output that says what went wrong (its last line is often just advice)."""
+    lines = [ln.strip() for ln in stderr.strip().splitlines() if ln.strip()]
+    for ln in lines:
+        if "Error" in ln or "denied" in ln or ln.startswith("ERROR"):
+            return ln
+    return lines[-1] if lines else "pip failed"
+
+
 def apply(version: str, current: str = __version__) -> bool:
     """Install `version`; True if it's installed and starts. On any trouble the old version is put back."""
     st = _state()
     say(f"update: {current} -> {version} (from GitHub, {REPO} v{version}{', ' + extras() if extras() else ''})")
     why = ""
     backup = _backup()
+    moved = _move_exes_aside()
     try:
         r = _pip(version)
         if r.returncode:
-            why = (r.stderr.strip().splitlines() or ["pip failed"])[-1]
-            if "404" in why:
+            why = _pip_error(r.stderr)
+            if "404" in r.stderr:
                 why = f"there's no release v{version} on GitHub"
         elif not _runs(version):
             why = "the new version didn't start"
@@ -252,6 +305,7 @@ def apply(version: str, current: str = __version__) -> bool:
     st.setdefault("failed", {})[version] = why[:200]
     _save(st)
     ok = _put_back(backup, current)
+    _exes_back(moved)
     say(f"update: {current} {'is back' if ok else 'could NOT be put back: reinstall Reelsift by hand'}")
     return False
 

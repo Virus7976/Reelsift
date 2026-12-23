@@ -18,6 +18,7 @@ def work(tmp_path, monkeypatch):
     config.set_for_tests({"library": {"workdir": str(tmp_path / "work")}})
     monkeypatch.setattr(selfupdate, "latest", lambda: "1.3.0")
     monkeypatch.setattr(selfupdate, "_backup", lambda: "")       # never touch the real install in tests
+    monkeypatch.setattr(selfupdate, "_scripts_dir", lambda: str(tmp_path / "no-scripts"))   # nor its launchers
     return tmp_path
 
 
@@ -200,7 +201,7 @@ def windows_venv(work, monkeypatch):
     (scripts / "reelsift.exe").write_text("old launcher")
     (scripts / "python.exe").write_text("python")
     monkeypatch.setattr(selfupdate, "WINDOWS", True)
-    monkeypatch.setattr(selfupdate.sys, "prefix", str(work / "venv"))
+    monkeypatch.setattr(selfupdate, "_scripts_dir", lambda: str(scripts))
     monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
     monkeypatch.setattr(selfupdate, "_put_back", lambda backup, v: True)
     return scripts

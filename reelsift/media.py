@@ -312,6 +312,55 @@ def video_frames(c, vs, duration, n):
     return out
 
 
+FP_SIDE = 512
+
+
+def fingerprint(path) -> dict:
+    """A photo's fingerprint for finding copies and bursts: 64-bit difference hash of the EXIF-rotated photo
+    (shrunk to FP_SIDE, then 9x8 LANCZOS, grey), sharpness (variance of the Laplacian with the photo at FP_SIDE:
+    smaller photos are enlarged first, so a thumbnail doesn't look sharper than its original), size in pixels and
+    the EXIF capture time (local time as if UTC, with subseconds) or None."""
+    import datetime as dt
+    from PIL import Image, ImageOps   # Pillow only (with HEIC if pillow-heif is there): no models needed
+    with Image.open(path) as im:
+        w, h = im.size
+        taken = None
+        try:
+            ex = im.getexif()
+            sub = ex.get_ifd(0x8769) if ex else {}
+            s = sub.get(36867) or sub.get(36868) or ex.get(306)
+            if s:
+                t = dt.datetime.strptime(str(s).strip()[:19], "%Y:%m:%d %H:%M:%S")
+                frac = str(sub.get(37521) or "").strip()
+                taken = t.replace(tzinfo=dt.timezone.utc).timestamp() + (float("0." + frac) if frac.isdigit() else 0.0)
+        except Exception:
+            pass
+        try:
+            im.draft("RGB", (FP_SIDE, FP_SIDE))
+        except Exception:
+            pass
+        small = ImageOps.exif_transpose(im).convert("RGB")
+        small.thumbnail((FP_SIDE, FP_SIDE), Image.LANCZOS)
+    g = small.convert("L")
+    a = np.asarray(g.resize((9, 8), Image.LANCZOS), dtype=np.int16)
+    v = 0
+    for bit in (a[:, 1:] > a[:, :-1]).flatten():
+        v = (v << 1) | int(bit)
+    if max(g.size) < FP_SIDE:
+        f = FP_SIDE / max(g.size)
+        g = g.resize((round(g.size[0] * f), round(g.size[1] * f)), Image.BICUBIC)
+    sharp = laplacian_var(np.asarray(g, dtype=np.float64))
+    return {"dhash": v - (1 << 64) if v >= (1 << 63) else v, "sharp": sharp, "w": w, "h": h, "taken": taken}
+
+
+def laplacian_var(g) -> float:
+    """Variance of the 3x3 Laplacian, edges mirrored without repeating the edge pixel: the same number as
+    OpenCV's Laplacian(g, CV_64F).var(), without needing OpenCV."""
+    p = np.pad(g, 1, mode="reflect")
+    lap = p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:] - 4 * p[1:-1, 1:-1]
+    return float(lap.var())
+
+
 def n_samples(duration):
     return int(min(24, max(4, round((duration or 0) / 10))))
 

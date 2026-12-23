@@ -683,6 +683,11 @@ class Analyser:
                 out["faces"].append({"t": t, "x": float(b[0] / W), "y": float(b[1] / H), "w": float(w / W),
                                      "h": float(h / H), "score": float(sc), "emb": b64(emb), "crop": b64(_jpeg(crop, 112))})
         out["thumb"] = b64(_jpeg(frames[len(frames) // 2][1], thumb_px))
+        if kind != "video":
+            try:                             # for the hub's duplicates and bursts; never fails the result
+                out["fingerprint"] = m.fingerprint(path)
+            except Exception:  # noqa: BLE001
+                pass
         return out
 
 

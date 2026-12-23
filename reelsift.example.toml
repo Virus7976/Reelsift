@@ -115,6 +115,7 @@ write_metadata = true              # title, description, people, speech ... into
 name = ""                 # what this computer is called on the hub (empty: the computer's name)
 encoders = []             # only these, best first (empty: every HEVC encoder that works here)
 scratch = ""              # temporary files (empty: <workdir>/worker); room for one video and its encode
+analyse = true            # also look at photos for the hub (faces, search) when there's nothing to encode (AI extra)
 
 [people]
 known = "~/Reelsift/People"        # one folder per person with a few photos; matching groups are named for you

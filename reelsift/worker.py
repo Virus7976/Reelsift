@@ -1,9 +1,13 @@
-"""Encode videos for a media hub on this computer's graphics card, in the background.
+"""Encode videos and look at photos for a media hub on this computer's graphics card, in the background.
 
 A media hub (a home server that keeps the family library) hands out encodes; this computer takes one at a time
 while nobody needs it: it downloads the video, runs the ffmpeg command the hub sent with this computer's encoder,
 and uploads the result. The hub checks the result before it replaces anything, so nothing here can damage the
 library. Like `reelsift compress`, it runs at low priority and pauses while a game runs.
+
+When there's nothing to encode, the hub can send a small batch of photos (or one video) to look at instead: the same
+faces and CLIP code as `reelsift scan` runs on each one, the file is deleted, and only the results go back (face
+boxes, embeddings and crops, a CLIP embedding, a thumbnail). Needs the AI extra; [worker] analyse turns it off.
 
   reelsift worker enroll --hub URL --code CODE [--name NAME]   join a hub (one-time code from its Workers page)
   reelsift worker                                             take jobs until stopped
@@ -142,9 +146,22 @@ def gpu_name() -> str:
     return ""
 
 
-def caps(encoders: list[str]) -> dict:
-    return {"encoders": encoders, "gpu": gpu_name(), "os": f"{platform.system()} {platform.release()}",
-            "scratch_free": shutil.disk_usage(scratch()).free, "app": version()}
+def caps(encoders: list[str], analyse: dict | None = None) -> dict:
+    c = {"encoders": encoders, "gpu": gpu_name(), "os": f"{platform.system()} {platform.release()}",
+         "scratch_free": shutil.disk_usage(scratch()).free, "app": version()}
+    if analyse:
+        c["analyse"] = analyse
+    return c
+
+
+def analyse_caps() -> dict | None:
+    """What this computer can look at: the models the hub needs (all workers must use the same ones)."""
+    if not cfg()["worker"]["analyse"]:
+        return None
+    from . import media
+    if media.ort is None:
+        return None
+    return {"models": list(media.MODEL_FILES), "ver": media.VER, "device": media.providers()[0]}
 
 
 def state() -> tuple[str, str]:
@@ -173,6 +190,8 @@ class Worker:
             raise SystemExit("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE")
         self.hub = Hub(k["hub"], k["token"])
         self.encoders = find_encoders()
+        self.analyse = analyse_caps()
+        self.analyser = None
         self.stopping = False
         self.proc = None
         self.gaming_since_clear = None
@@ -181,7 +200,8 @@ class Worker:
     def heartbeat(self) -> None:
         st, why = state()
         code, _ = self.hub.call("POST", "/api/v1/worker/heartbeat",
-                                {"version": version(), "state": st, "state_reason": why, "caps": caps(self.encoders)})
+                                {"version": version(), "state": st, "state_reason": why,
+                                 "caps": caps(self.encoders, self.analyse)})
         if code == 401:
             self.stopping = True
             raise SystemExit("The hub doesn't know this computer any more (removed or disabled): enrol it again.")
@@ -207,10 +227,12 @@ class Worker:
 
     # ---- the loop
     def run(self, once=False) -> None:
-        if not self.encoders:
+        if not self.encoders and not self.analyse:
             raise SystemExit("No working HEVC encoder found in ffmpeg on this computer (looked for "
-                             + ", ".join(ENCODERS) + "). `reelsift doctor` checks the install.")
-        say(f"worker started ({version()}); encoders here: {', '.join(self.encoders)}; hub: {self.hub.url}")
+                             + ", ".join(ENCODERS) + "), and no AI extra to look at photos with. "
+                             "`reelsift doctor` checks the install.")
+        say(f"worker started ({version()}); encoders here: {', '.join(self.encoders) or 'none'}; "
+            f"looks at photos: {'yes (' + self.analyse['device'] + ')' if self.analyse else 'no'}; hub: {self.hub.url}")
         self.heartbeat()
         threading.Thread(target=self.heartbeats, daemon=True).start()
         while not self.stopping:
@@ -223,7 +245,9 @@ class Worker:
                     raise SystemExit("The hub doesn't know this computer any more: enrol it again.")
                 if code != 200:
                     job = None
-            if job:
+            if job and job.get("kind") == "analyse":
+                self.do_batch(job)
+            elif job:
                 self.do_job(job)
             if once:
                 break
@@ -419,12 +443,145 @@ class Worker:
         return size
 
 
+    # ---- analysis: a batch of photos (or one video) to look at
+    def do_batch(self, job: dict) -> None:
+        jid, files = job["job_id"], job["files"]
+        say(f"batch {jid}: looking at {len(files)} {'file' if len(files) == 1 else 'files'}")
+        awake = cfg()["compress"]["keep_awake"]
+        if awake:
+            keep_awake(True)
+        t0, done, nfaces = time.time(), 0, 0
+        try:
+            if self.analyser is None:
+                self.analyser = Analyser()
+            for f in files:
+                if self.stopping or state()[0] != "available":
+                    break                    # the rest goes back to the hub (a game started, editing, stopping)
+                path = os.path.join(scratch(), f"a{jid}-{f['id']}{os.path.splitext(f['name'])[1]}")
+                try:
+                    body = {"file_id": f["id"]}
+                    try:
+                        body["sha256"] = self.fetch(job["file"].format(file_id=f["id"]), path)
+                        body.update(self.analyser.look(path, f["kind"], int(job.get("thumb_px") or 384)))
+                        nfaces += len(body["faces"])
+                    except Cancelled:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - an unreadable file: tell the hub, go on
+                        body = {"file_id": f["id"], "error": f"{type(e).__name__}: {e}"[:300]}
+                    code, r = self.hub.call("POST", job["result"], body, timeout=120)
+                    if code == 404 or (r or {}).get("cancel"):
+                        raise Cancelled()
+                    if code != 200:
+                        say(f"batch {jid}: the hub refused {f['name']} ({code}): {r}")
+                    done += 1
+                finally:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            say(f"batch {jid}: {done} looked at, {nfaces} faces, in {time.time() - t0:.0f}s")
+        except Cancelled:
+            say(f"batch {jid}: the hub took it back")
+            return
+        except Exception as e:  # noqa: BLE001 - the models wouldn't load, say: the rest goes back to the hub
+            say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
+        finally:
+            if awake:
+                keep_awake(False)
+        self.hub.call("POST", job["done"])
+
+    def fetch(self, path_on_hub, dst) -> str:
+        """Download one file (photos are small: no resume, just a few tries). Returns its SHA-256."""
+        for tries in range(1, 6):
+            sha = hashlib.sha256()
+            req = urllib.request.Request(self.hub.url + path_on_hub, headers={
+                "Authorization": "Bearer " + self.hub.token, "User-Agent": version()})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r, open(dst, "wb") as f:
+                    for b in iter(lambda: r.read(1024 ** 2), b""):
+                        f.write(b); sha.update(b)
+                        if self.stopping:
+                            raise RuntimeError("stopping")
+                return sha.hexdigest()
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    raise Cancelled() from e
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if tries == 5:
+                    raise
+                time.sleep(5 * tries)
+
+
+class Analyser:
+    """Reelsift's own models (media.py): CLIP for what's in the picture, InsightFace buffalo_l for faces."""
+
+    def __init__(self):
+        from . import media
+        from .util import WINDOWS
+        media.need_ai()
+        try:                         # the models run in this process: lower its priority, as [compress] says
+            import psutil
+            level = cfg()["compress"]["priority"]
+            p = psutil.Process()
+            if WINDOWS:
+                p.nice({"idle": psutil.IDLE_PRIORITY_CLASS, "below_normal": psutil.BELOW_NORMAL_PRIORITY_CLASS}
+                       .get(level, psutil.NORMAL_PRIORITY_CLASS))
+            else:
+                p.nice(max(0, {"idle": 19, "below_normal": 10}.get(level, 0) - p.nice()))
+        except Exception:  # noqa: BLE001
+            pass
+        self.m = media
+        self.clip = media.Clip()
+        self.faces = media.Faces()
+
+    def look(self, path, kind, thumb_px) -> dict:
+        import base64
+        m = self.m
+        if kind == "video":
+            c, vs, meta = m.video_meta(path)
+            try:
+                frames = m.video_frames(c, vs, meta.get("duration") or 0, m.n_samples(meta.get("duration")))
+            finally:
+                c.close()
+            if not frames:
+                raise RuntimeError("no frames could be read")
+        else:
+            rgb, _ = m.photo_load(path)
+            frames = [(0.0, rgb)]
+        b64 = lambda a: base64.b64encode(a.tobytes() if hasattr(a, "tobytes") else a).decode()
+        out = {"faces": [], "clip": []}
+        for t, rgb in frames:
+            out["clip"].append({"t": t, "emb": b64(self.clip.image(rgb))})
+            H, W = rgb.shape[:2]
+            for (b, sc, kps) in self.faces.detect(rgb):
+                w, h = b[2] - b[0], b[3] - b[1]
+                if sc < m.FACE_MIN_SCORE or min(w, h) < m.FACE_MIN_PX:
+                    continue
+                emb, crop = self.faces.embed(rgb, kps)
+                out["faces"].append({"t": t, "x": float(b[0] / W), "y": float(b[1] / H), "w": float(w / W),
+                                     "h": float(h / H), "score": float(sc), "emb": b64(emb), "crop": b64(_jpeg(crop, 112))})
+        out["thumb"] = b64(_jpeg(frames[len(frames) // 2][1], thumb_px))
+        return out
+
+
+def _jpeg(rgb, px) -> bytes:
+    from .media import cv2
+    h, w = rgb.shape[:2]; s = px / max(h, w)
+    if s < 1:
+        rgb = cv2.resize(rgb, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
+    if not ok:
+        raise RuntimeError("couldn't make a JPEG")
+    return buf.tobytes()
+
+
 # ---- commands
 def enroll(hub: str, code: str, name: str | None = None) -> None:
     name = name or cfg()["worker"]["name"] or platform.node()
     encs = find_encoders()
     status, r = Hub(hub).call("POST", "/api/v1/workers/enroll",
-                              {"code": code, "name": name, "version": version(), "caps": caps(encs)})
+                              {"code": code, "name": name, "version": version(), "caps": caps(encs, analyse_caps())})
     if status != 200:
         raise SystemExit(f"The hub refused: {(r or {}).get('detail') or r}")
     k = load_key()
@@ -457,6 +614,8 @@ def status() -> None:
     print(f"Hub: {k['hub']}  (this computer: '{k.get('name')}', worker {k.get('worker_id')})")
     print(f"State: {st}{' - ' + why if why else ''}")
     print(f"Encoders here: {', '.join(find_encoders()) or 'none found'}")
+    a = analyse_caps()
+    print(f"Looks at photos: {'yes, on ' + a['device'] if a else 'no (needs the AI extra, and [worker] analyse = true)'}")
     code, r = Hub(k["hub"], k["token"]).call("POST", "/api/v1/worker/heartbeat",
                                              {"version": version(), "state": st, "state_reason": why})
     print("Hub: reachable" if code == 200 else f"Hub: not reachable or refused ({code}: {r})")

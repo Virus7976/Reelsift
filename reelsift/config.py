@@ -130,6 +130,8 @@ DEFAULTS: dict = {
         "name": "",                # what this computer is called on the hub (empty: the computer's name)
         "encoders": [],            # only these, best first (empty: every HEVC encoder that works here)
         "scratch": "",             # temporary files (empty: <workdir>/worker); needs room for one video and its encode
+        "analyse": True,           # also look at photos for the hub (faces, search) when there's nothing to encode;
+                                   # needs the AI extra (pip install "reelsift[ai-cuda]", or [ai] for the CPU)
     },
     "people": {
         # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.

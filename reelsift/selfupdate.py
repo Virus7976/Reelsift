@@ -19,11 +19,12 @@ import urllib.request
 from importlib import metadata
 
 from . import __version__
-from .util import NO_WINDOW, WINDOWS, log, wpath
+from .util import NO_WINDOW, WINDOWS, log, tls, wpath
 
 REPO = "Virus7976/Reelsift"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 LATEST_EVERY = 3600              # look up "latest" at most this often
+LATEST_RETRY = 600               # after a failed look-up, try again this much later (not every loop)
 PIP_TIMEOUT = 15 * 60
 _VERSION = re.compile(r"^\d+(\.\d+){1,3}$")
 _latest: tuple[float, str] = (0.0, "")
@@ -74,12 +75,12 @@ def latest() -> str:
     """The newest release's version, looked up at most hourly ("" when GitHub can't be reached)."""
     global _latest
     at, v = _latest
-    if v and time.time() - at < LATEST_EVERY:
+    if at and time.time() - at < (LATEST_EVERY if v else LATEST_RETRY):
         return v
     try:
         req = urllib.request.Request(LATEST_URL, headers={"Accept": "application/vnd.github+json",
                                                           "User-Agent": f"reelsift/{__version__}"})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=20, context=tls()) as r:
             tag = json.load(r).get("tag_name", "")
     except Exception as e:  # noqa: BLE001 - try again next hour
         say(f"update: couldn't look up the latest release: {e}")

@@ -23,7 +23,7 @@ import numpy as np
 
 from . import catalog as C
 from .config import cfg
-from .util import catalog_db, log, models_dir, norm, now, thumbs_dir, workdir
+from .util import catalog_db, log, models_dir, norm, now, thumbs_dir, tls, workdir
 
 VER = 1
 THUMB_PX = 384; DET_PX = 640; FACE_MIN_PX = 28; FACE_MIN_SCORE = 0.6
@@ -95,7 +95,7 @@ def fetch_models(quiet=False) -> None:
             if not quiet:
                 log(f"downloading {repo}/{rel} ...")
             tmp = dst + ".part"
-            with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+            with urllib.request.urlopen(url, timeout=60, context=tls()) as r, open(tmp, "wb") as f:
                 while True:
                     b = r.read(1 << 20)
                     if not b:

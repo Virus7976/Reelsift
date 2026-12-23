@@ -5,6 +5,7 @@ pip, GitHub and the restart are stood in; nothing is installed for real.
 import json
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -173,3 +174,19 @@ def test_a_failed_update_is_told_to_the_hub(setup, monkeypatch):  # noqa: F811
     worker.main()
     assert done == {"applied": ["99.0.0"], "restarted": 0}
     assert "failed" in hub.heartbeats[-1]["caps"]["update"]
+
+
+def test_a_failed_lookup_waits_before_trying_again(monkeypatch):
+    calls = []
+
+    def boom(*a, **kw):
+        calls.append(kw.get("context"))
+        raise OSError("certificate verify failed")
+    monkeypatch.setattr(selfupdate.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(selfupdate, "_latest", (0.0, ""))
+    assert selfupdate.latest() == "" and selfupdate.latest() == ""
+    assert len(calls) == 1                                    # not every loop: once, then after LATEST_RETRY
+    assert calls[0] is not None                               # with the system's certificates
+    monkeypatch.setattr(selfupdate, "_latest", (time.time() - selfupdate.LATEST_RETRY - 1, ""))
+    selfupdate.latest()
+    assert len(calls) == 2

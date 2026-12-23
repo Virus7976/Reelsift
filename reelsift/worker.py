@@ -37,7 +37,7 @@ import urllib.request
 
 from . import __version__, selfupdate
 from .config import cfg, expand
-from .util import NO_WINDOW, find_tool, keep_awake, log, wpath
+from .util import NO_WINDOW, find_tool, keep_awake, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
 CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit, for a hub behind a tunnel)
@@ -136,7 +136,7 @@ class Hub:
             h["Content-Type"] = "application/json"
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout, context=tls()) as r:
                 raw = r.read()
                 return r.status, (json.loads(raw) if raw else None), r.headers
         except urllib.error.HTTPError as e:
@@ -414,7 +414,7 @@ class Worker:
             req = urllib.request.Request(self.hub.url + job["source"], headers={
                 "Authorization": "Bearer " + self.hub.token, "User-Agent": version(), "Range": f"bytes={have}-"})
             try:
-                with urllib.request.urlopen(req, timeout=120) as r, open(dst, "ab") as f:
+                with urllib.request.urlopen(req, timeout=120, context=tls()) as r, open(dst, "ab") as f:
                     if have and r.status != 206:
                         f.truncate(0); have = 0
                     for b in iter(lambda: r.read(1024 ** 2), b""):
@@ -615,7 +615,7 @@ class Worker:
             req = urllib.request.Request(self.hub.url + path_on_hub, headers={
                 "Authorization": "Bearer " + self.hub.token, "User-Agent": version()})
             try:
-                with urllib.request.urlopen(req, timeout=120) as r, open(dst, "wb") as f:
+                with urllib.request.urlopen(req, timeout=120, context=tls()) as r, open(dst, "wb") as f:
                     for b in iter(lambda: r.read(1024 ** 2), b""):
                         f.write(b); sha.update(b)
                         if self.stopping:

@@ -261,6 +261,8 @@ def restart() -> None:
     say("update: restarting")
     sys.stdout.flush(); sys.stderr.flush()
     if WINDOWS:     # no exec on Windows: start the new one detached, then leave
+        from .compress import SingleInstance
+        SingleInstance("worker").release()      # the new one must be able to take the worker lock
         subprocess.Popen(argv, creationflags=0x00000008 | 0x00000200 | NO_WINDOW, close_fds=True)
         os._exit(0)
     os.execv(sys.executable, argv)

@@ -5,6 +5,7 @@ import datetime
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 
@@ -186,3 +187,19 @@ def lan_ip() -> str:
         return socket.gethostbyname(socket.gethostname())
     finally:
         s.close()
+
+
+_TLS = None
+
+
+def tls() -> ssl.SSLContext:
+    """Certificates checked the way the operating system checks them (truststore), like pip does. Python's own
+    list can miss what Windows fetches on demand, which made https lookups fail on some PCs."""
+    global _TLS
+    if _TLS is None:
+        try:
+            import truststore
+            _TLS = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        except Exception:  # noqa: BLE001 - not installed, or this system can't: Python's own certificates
+            _TLS = ssl.create_default_context()
+    return _TLS

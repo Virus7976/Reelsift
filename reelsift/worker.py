@@ -22,6 +22,7 @@ job, download, progress, upload in pieces, complete or fail. Settings: [worker] 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -30,18 +31,38 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 
 from . import __version__, selfupdate
 from .config import cfg, expand
-from .util import NO_WINDOW, find_tool, keep_awake, log, wpath
+from .util import NO_WINDOW, find_tool, keep_awake, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
 CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit, for a hub behind a tunnel)
 HEARTBEAT_SEC = 60
 IDLE_POLL_SEC = 30
 PROGRESS_SEC = 15
+TROUBLE_MAX_WAIT = 300      # waits between tries grow to this while the hub keeps failing
+IDLE_AFTER = 10             # this many failures in a row: idle, and only try every IDLE_WAIT seconds
+IDLE_WAIT = 600
+BUSY_WAIT_MAX = 120         # the longest one "busy, come back in N seconds" from the hub is obeyed for
+BUSY_GIVE_UP = 900          # after this long of "busy" answers to one request, treat it as a problem
+
+
+def busy_wait(headers, body=None) -> float:
+    """Seconds the hub asked us to wait (503 with Retry-After or retry_after), within sensible bounds."""
+    v = (body or {}).get("retry_after") if isinstance(body, dict) else None
+    try:
+        v = float(v if v is not None else (headers.get("Retry-After") if headers else None) or 10)
+    except (TypeError, ValueError):
+        v = 10.0
+    return max(1.0, min(BUSY_WAIT_MAX, v))
+
+
+class HubDown(Exception):
+    """The hub didn't answer (timed out, refused, or a 5xx): stop what we're doing and try again later."""
 
 
 def say(*a):
@@ -87,8 +108,26 @@ class Hub:
 
     def __init__(self, url: str, token: str | None = None):
         self.url, self.token = url.rstrip("/"), token
+        self.stopping = lambda: False       # the worker sets this, so waiting on a busy hub ends when it stops
+        self.last_busy_note = 0.0
 
-    def call(self, method, path, body=None, data=None, headers=None, timeout=60):
+    def call(self, method, path, body=None, data=None, headers=None, timeout=60, wait_busy=True):
+        """One request. A busy hub (503 + Retry-After) is waited for and asked again, quietly; an unreachable
+        one gives code 0. Never raises for network trouble."""
+        t0 = time.time()
+        while True:
+            code, r, hdrs = self._call(method, path, body, data, headers, timeout)
+            if code != 503 or not wait_busy or time.time() - t0 > BUSY_GIVE_UP or self.stopping():
+                return code, r
+            wait = busy_wait(hdrs, r)
+            if time.time() - self.last_busy_note > 300:
+                say(f"the hub is busy: waiting as it asks ({wait:.0f}s at a time)")
+                self.last_busy_note = time.time()
+            end = time.time() + wait
+            while time.time() < end and not self.stopping():
+                time.sleep(min(1.0, end - time.time()))
+
+    def _call(self, method, path, body=None, data=None, headers=None, timeout=60):
         h = {"User-Agent": version(), **(headers or {})}
         if self.token:
             h["Authorization"] = "Bearer " + self.token
@@ -97,15 +136,22 @@ class Hub:
             h["Content-Type"] = "application/json"
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout, context=tls()) as r:
                 raw = r.read()
-                return r.status, (json.loads(raw) if raw else None)
+                return r.status, (json.loads(raw) if raw else None), r.headers
         except urllib.error.HTTPError as e:
-            raw = e.read()
             try:
-                return e.code, json.loads(raw)
+                raw = e.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            try:
+                return e.code, json.loads(raw), e.headers
             except ValueError:
-                return e.code, {"error": raw.decode("utf-8", "replace")[:300]}
+                return e.code, {"error": raw.decode("utf-8", "replace")[:300]}, e.headers
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            # timed out, refused, dropped, or half an answer: code 0, never an exception (a busy hub must
+            # not stop the worker)
+            return 0, {"error": f"hub not reachable: {type(e).__name__}: {getattr(e, 'reason', e)}"}, None
 
 
 # ---- what this computer can do
@@ -190,6 +236,7 @@ class Worker:
         if not k.get("token"):
             raise SystemExit("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE")
         self.hub = Hub(k["hub"], k["token"])
+        self.hub.stopping = lambda: self.stopping
         self.encoders = find_encoders()
         self.analyse = analyse_caps()
         self.analyser = None
@@ -197,13 +244,18 @@ class Worker:
         self.proc = None
         self.gaming_since_clear = None
         self.want = None            # the Reelsift version the hub wants here ("latest", "1.2.0", "off")
+        self.errors = 0             # hub problems in a row
+        self.problem = ""           # the latest one, sent with the heartbeat until the hub answers again
+        self.beating = False
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self) -> None:
         st, why = state()
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
-                                 "caps": caps(self.encoders, self.analyse)})
+                                 "caps": {**caps(self.encoders, self.analyse),
+                                          **({"problem": self.problem} if self.problem else {})}},
+                                wait_busy=False)
         if code == 200 and isinstance(r, dict):
             self.want = r.get("reelsift")
         if code == 401:
@@ -238,30 +290,67 @@ class Worker:
         say(f"worker started ({version()}); encoders here: {', '.join(self.encoders) or 'none'}; "
             f"looks at photos: {'yes (' + self.analyse['device'] + ')' if self.analyse else 'no'}; hub: {self.hub.url}")
         self.heartbeat()
-        threading.Thread(target=self.heartbeats, daemon=True).start()
+        if not self.beating:
+            self.beating = True
+            threading.Thread(target=self.heartbeats, daemon=True).start()
         while not self.stopping:
             if os.path.exists(wpath("STOP")):
                 say("STOP found - stopping"); break
             job = None
-            if state()[0] == "available":
-                code, job = self.hub.call("POST", "/api/v1/worker/lease")
-                if code == 401:
-                    raise SystemExit("The hub doesn't know this computer any more: enrol it again.")
-                if code != 200:
-                    job = None
-            if job and job.get("kind") == "analyse":
-                self.do_batch(job)
-            elif job:
-                self.do_job(job)
+            try:
+                if state()[0] == "available":
+                    code, job = self.hub.call("POST", "/api/v1/worker/lease")
+                    if code == 401:
+                        raise SystemExit("The hub doesn't know this computer any more: enrol it again.")
+                    if code == 0 or code >= 500:
+                        raise HubDown((job or {}).get("error") or f"the hub answered {code}")
+                    if code != 200:
+                        job = None
+                    self.trouble_over()
+                if job and job.get("kind") == "analyse":
+                    self.do_batch(job)
+                elif job:
+                    self.do_job(job)
+            except SystemExit:
+                raise
+            except Exception as e:  # noqa: BLE001 - never stop over a hub or network problem: wait, try again
+                if once:
+                    raise
+                self.pause(self.trouble(e))
+                continue
             if once:
                 break
             if not job and self.update_now():
                 return
             if not job:
-                for _ in range(IDLE_POLL_SEC):
-                    if self.stopping:
-                        break
-                    time.sleep(1)
+                self.pause(IDLE_POLL_SEC)
+
+    def pause(self, seconds: float) -> None:
+        for _ in range(int(seconds)):
+            if self.stopping or os.path.exists(wpath("STOP")):
+                break
+            time.sleep(1)
+
+    def trouble(self, e: Exception) -> int:
+        """Something went wrong talking to the hub: remember it, tell the hub when it answers, wait longer each time."""
+        self.errors += 1
+        msg = str(e) if isinstance(e, HubDown) else f"{type(e).__name__}: {e}"
+        self.problem = f"{self.errors} problem{'s' if self.errors > 1 else ''} in a row, last: {msg}"[:300]
+        if self.errors in (1, IDLE_AFTER):
+            self.heartbeat()        # tell the hub now (if it's answering heartbeats at all), not in a minute
+        if self.errors >= IDLE_AFTER:
+            if self.errors == IDLE_AFTER:
+                say(f"{self.errors} problems in a row ({msg}): idling, trying again every {IDLE_WAIT // 60} minutes")
+            return IDLE_WAIT
+        wait = min(TROUBLE_MAX_WAIT, 5 * 2 ** (self.errors - 1))
+        say(f"problem ({msg}): trying again in {wait}s")
+        return wait
+
+    def trouble_over(self) -> None:
+        if self.errors:
+            say(f"the hub is answering again (after {self.errors} problem{'s' if self.errors > 1 else ''})")
+            self.errors, self.problem = 0, ""
+            self.heartbeat()
 
     def update_now(self) -> bool:
         """Between jobs: change to the version the hub wants. Restarts (doesn't return) when it worked."""
@@ -308,7 +397,8 @@ class Worker:
                     pass
 
     def progress(self, jid, pct, phase) -> None:
-        code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/progress", {"percent": pct, "phase": phase})
+        code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/progress", {"percent": pct, "phase": phase},
+                                wait_busy=False)    # never hold up an encode for a progress note
         if code == 404 or (r or {}).get("cancel"):
             raise Cancelled()
 
@@ -324,7 +414,7 @@ class Worker:
             req = urllib.request.Request(self.hub.url + job["source"], headers={
                 "Authorization": "Bearer " + self.hub.token, "User-Agent": version(), "Range": f"bytes={have}-"})
             try:
-                with urllib.request.urlopen(req, timeout=120) as r, open(dst, "ab") as f:
+                with urllib.request.urlopen(req, timeout=120, context=tls()) as r, open(dst, "ab") as f:
                     if have and r.status != 206:
                         f.truncate(0); have = 0
                     for b in iter(lambda: r.read(1024 ** 2), b""):
@@ -336,6 +426,8 @@ class Worker:
             except urllib.error.HTTPError as e:
                 if e.code in (404, 410):
                     raise Cancelled() from e
+                if e.code == 503:                  # the hub is busy: wait as it asks, doesn't count as a try
+                    time.sleep(busy_wait(e.headers)); continue
                 raise
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 tries += 1
@@ -438,14 +530,14 @@ class Worker:
                     raise RuntimeError("stopping")
                 f.seek(sent)
                 data = f.read(CHUNK)
-                try:
-                    code, r = self.hub.call("PUT", f"{job['result']}?offset={sent}", data=data,
-                                            headers={"Content-Type": "application/octet-stream"}, timeout=600)
-                except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                code, r = self.hub.call("PUT", f"{job['result']}?offset={sent}", data=data,
+                                        headers={"Content-Type": "application/octet-stream"}, timeout=600)
+                if code == 0 or code >= 500:
                     tries += 1
                     if tries > 20:
-                        raise
-                    say(f"upload interrupted ({e}); trying again"); time.sleep(min(60, 5 * tries))
+                        raise HubDown((r or {}).get("error") or f"the hub answered {code}")
+                    say(f"upload interrupted ({(r or {}).get('error') or code}); trying again")
+                    time.sleep(min(60, 5 * tries))
                     code, r = self.hub.call("GET", job["result"])
                     sent = (r or {}).get("received", sent) if code == 200 else sent
                     continue
@@ -491,6 +583,8 @@ class Worker:
                     code, r = self.hub.call("POST", job["result"], body, timeout=120)
                     if code == 404 or (r or {}).get("cancel"):
                         raise Cancelled()
+                    if code == 0 or code >= 500:
+                        raise HubDown((r or {}).get("error") or f"the hub answered {code}")
                     if code != 200:
                         say(f"batch {jid}: the hub refused {f['name']} ({code}): {r}")
                     done += 1
@@ -503,6 +597,9 @@ class Worker:
         except Cancelled:
             say(f"batch {jid}: the hub took it back")
             return
+        except HubDown:
+            say(f"batch {jid}: stopped, the hub isn't answering; it hands the rest out again")
+            raise
         except Exception as e:  # noqa: BLE001 - the models wouldn't load, say: the rest goes back to the hub
             say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
         finally:
@@ -512,12 +609,13 @@ class Worker:
 
     def fetch(self, path_on_hub, dst) -> str:
         """Download one file (photos are small: no resume, just a few tries). Returns its SHA-256."""
-        for tries in range(1, 6):
+        tries = busy = 0
+        while True:
             sha = hashlib.sha256()
             req = urllib.request.Request(self.hub.url + path_on_hub, headers={
                 "Authorization": "Bearer " + self.hub.token, "User-Agent": version()})
             try:
-                with urllib.request.urlopen(req, timeout=120) as r, open(dst, "wb") as f:
+                with urllib.request.urlopen(req, timeout=120, context=tls()) as r, open(dst, "wb") as f:
                     for b in iter(lambda: r.read(1024 ** 2), b""):
                         f.write(b); sha.update(b)
                         if self.stopping:
@@ -526,8 +624,11 @@ class Worker:
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     raise Cancelled() from e
+                if e.code == 503 and busy < 60:     # the hub is busy: wait as it asks, doesn't count as a try
+                    busy += 1; time.sleep(busy_wait(e.headers)); continue
                 raise
             except (urllib.error.URLError, TimeoutError, ConnectionError):
+                tries += 1
                 if tries == 5:
                     raise
                 time.sleep(5 * tries)
@@ -651,7 +752,20 @@ def main(once=False) -> None:
         print("The worker is already running on this computer (`reelsift worker status` shows it)."); return
     w = Worker()
     try:
-        w.run(once=once)
+        while True:
+            try:
+                w.run(once=once)
+                break
+            except (SystemExit, KeyboardInterrupt):
+                raise
+            except Exception:  # noqa: BLE001 - a bug or a surprise: log it, wait, carry on rather than stop
+                if once:
+                    raise
+                say("unexpected problem, carrying on in a minute:\n" + traceback.format_exc())
+                w.problem = "unexpected problem: " + traceback.format_exc().strip().splitlines()[-1][:250]
+                w.pause(60)
+                if w.stopping:
+                    break
     except KeyboardInterrupt:
         say("stopping: giving the current job back to the hub")
         w.stop()

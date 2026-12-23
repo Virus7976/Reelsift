@@ -373,6 +373,11 @@ reelsift worker editing on       # no jobs while you edit; the hub sends them to
 It is as polite as `reelsift compress`: same priority, frozen while a game runs (the hub sees it as "gaming" and
 waits), and it resumes downloads and uploads after a dropped connection. Settings: `[worker]`.
 
+With the AI extra installed, it also looks at photos for the hub when there's nothing to encode: a small batch at a
+time, the same faces and CLIP models as `reelsift scan`, each file deleted once looked at, and only the results sent
+back (faces, a CLIP embedding for search, a thumbnail). The hub groups the faces into people and makes the library
+searchable. `analyse = false` in `[worker]` turns it off.
+
 <br>
 
 ## Settings

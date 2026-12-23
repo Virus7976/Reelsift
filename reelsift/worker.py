@@ -33,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import __version__
+from . import __version__, selfupdate
 from .config import cfg, expand
 from .util import NO_WINDOW, find_tool, keep_awake, log, wpath
 
@@ -151,6 +151,7 @@ def caps(encoders: list[str], analyse: dict | None = None) -> dict:
          "scratch_free": shutil.disk_usage(scratch()).free, "app": version()}
     if analyse:
         c["analyse"] = analyse
+    c["update"] = selfupdate.status() if cfg()["worker"]["auto_update"] else "automatic updates are off here"
     return c
 
 
@@ -195,13 +196,16 @@ class Worker:
         self.stopping = False
         self.proc = None
         self.gaming_since_clear = None
+        self.want = None            # the Reelsift version the hub wants here ("latest", "1.2.0", "off")
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self) -> None:
         st, why = state()
-        code, _ = self.hub.call("POST", "/api/v1/worker/heartbeat",
+        code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
                                  "caps": caps(self.encoders, self.analyse)})
+        if code == 200 and isinstance(r, dict):
+            self.want = r.get("reelsift")
         if code == 401:
             self.stopping = True
             raise SystemExit("The hub doesn't know this computer any more (removed or disabled): enrol it again.")
@@ -251,11 +255,27 @@ class Worker:
                 self.do_job(job)
             if once:
                 break
+            if not job and self.update_now():
+                return
             if not job:
                 for _ in range(IDLE_POLL_SEC):
                     if self.stopping:
                         break
                     time.sleep(1)
+
+    def update_now(self) -> bool:
+        """Between jobs: change to the version the hub wants. Restarts (doesn't return) when it worked."""
+        if not cfg()["worker"]["auto_update"] or not selfupdate.can_update():
+            return False
+        v = selfupdate.target(self.want)
+        if not v:
+            return False
+        if selfupdate.apply(v):
+            self.stopping = True
+            selfupdate.restart()
+            return True         # only reached in tests, where restart is stood in
+        self.heartbeat()        # tell the hub it failed (caps.update)
+        return False
 
     def do_job(self, job: dict) -> None:
         jid = job["job_id"]

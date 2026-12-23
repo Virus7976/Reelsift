@@ -23,6 +23,7 @@ class FakeHub:
         self.cancel_after = None
         self.results, self.calls, self.heartbeats = [], [], []
         self.done = False
+        self.want = None                # the Reelsift version this hub asks its workers for
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -56,7 +57,8 @@ class FakeHub:
                 if not self.authed():
                     return self.reply(401, {})
                 if self.path == "/api/v1/worker/heartbeat":
-                    hub.heartbeats.append(json.loads(data)); return self.reply(200, {"ok": True})
+                    hub.heartbeats.append(json.loads(data))
+                    return self.reply(200, {"ok": True, **({"reelsift": hub.want} if hub.want else {})})
                 if self.path == "/api/v1/worker/lease":
                     if hub.batch_given:
                         return self.reply(204)

@@ -378,6 +378,12 @@ time, the same faces and CLIP models as `reelsift scan`, each file deleted once 
 back (faces, a CLIP embedding for search, a thumbnail). The hub groups the faces into people and makes the library
 searchable. `analyse = false` in `[worker]` turns it off.
 
+It also keeps itself up to date. The hub says which Reelsift its workers should run (`latest`, a version, or
+`off`); between jobs the worker installs that release from this repo's GitHub releases, with the extras it already
+has, checks the new version starts, and restarts on it. If it doesn't start, the old version is copied back and that
+version isn't tried again. Code only ever comes from these releases, never from the hub. A developer install
+(`pip install -e`) never updates itself. `auto_update = false` in `[worker]` turns it off.
+
 <br>
 
 ## Settings

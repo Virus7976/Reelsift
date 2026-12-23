@@ -1,0 +1,175 @@
+"""`reelsift worker` keeping itself up to date: which version, when, and putting the old one back on trouble.
+
+pip, GitHub and the restart are stood in; nothing is installed for real.
+"""
+import json
+import os
+import subprocess
+
+import pytest
+
+from reelsift import config, selfupdate, worker
+from test_worker_analyse import setup  # noqa: F401 - the fake hub fixture
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    config.set_for_tests({"library": {"workdir": str(tmp_path / "work")}})
+    monkeypatch.setattr(selfupdate, "latest", lambda: "1.3.0")
+    monkeypatch.setattr(selfupdate, "_backup", lambda: "")       # never touch the real install in tests
+    return tmp_path
+
+
+def test_which_version(work):
+    t = selfupdate.target
+    assert t(None, "1.2.0") == "" and t("off", "1.2.0") == "" and t("", "1.2.0") == ""
+    assert t("latest", "1.2.0") == "1.3.0"
+    assert t("latest", "1.3.0") == ""
+    assert t("latest", "1.4.0") == ""                # "latest" never goes backwards
+    assert t("1.1.0", "1.2.0") == "1.1.0"            # a pinned version is followed either way
+    assert t("main", "1.2.0") == "" and t("1.2; rm", "1.2.0") == ""   # never a branch or anything odd
+
+
+def test_keeps_the_extras(monkeypatch):
+    have = {"onnxruntime-gpu", "faster-whisper", "onnxruntime"}
+
+    def version(name):
+        if name in have:
+            return "1"
+        raise selfupdate.metadata.PackageNotFoundError(name)
+    monkeypatch.setattr(selfupdate.metadata, "version", version)
+    assert selfupdate.extras() == "[ai-cuda,describe]"
+    have.clear()
+    assert selfupdate.extras() == ""
+
+
+def test_a_developer_install_never_updates(monkeypatch):
+    class Dist:
+        def read_text(self, name):
+            return json.dumps({"url": "file:///src", "dir_info": {"editable": True}})
+    monkeypatch.setattr(selfupdate.metadata, "distribution", lambda n: Dist())
+    assert selfupdate.install_kind() == "editable" and not selfupdate.can_update()
+    assert "developer" in selfupdate.status()
+
+
+def ok(*a, **k):
+    return subprocess.CompletedProcess([], 0, "", "")
+
+
+def test_update_that_works(work, monkeypatch):
+    pips = []
+    monkeypatch.setattr(selfupdate, "_pip", lambda v: pips.append(v) or ok())
+    monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: True)
+    assert selfupdate.apply("1.3.0", current="1.2.0")
+    assert pips == ["1.3.0"]
+
+
+def test_update_that_breaks_puts_the_old_version_back(work, monkeypatch):
+    pips = []
+    monkeypatch.setattr(selfupdate, "_pip", lambda v: pips.append(v) or ok())
+    monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: v == "1.2.0")     # 1.3.0 doesn't start
+    monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
+    assert not selfupdate.apply("1.3.0", current="1.2.0")
+    assert pips == ["1.3.0", "1.2.0"]
+    assert selfupdate.target("latest", "1.2.0") == ""                     # not tried again
+    assert "1.3.0 failed" in selfupdate.status()
+
+
+def test_pip_failing_is_reported(work, monkeypatch):
+    monkeypatch.setattr(selfupdate, "_pip", lambda v: subprocess.CompletedProcess([], 1, "", "x\nERROR: HTTP error 404 Not Found")
+                        if v == "1.3.0" else ok())
+    monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: True)
+    monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
+    assert not selfupdate.apply("1.3.0", current="1.2.0")
+    assert selfupdate.status() == "update to 1.3.0 failed: there's no release v1.3.0 on GitHub"
+
+
+def test_the_copy_goes_back_without_the_internet(tmp_path, monkeypatch):
+    """A pretend site-packages: the old files come back from the copy, with no download."""
+    config.set_for_tests({"library": {"workdir": str(tmp_path / "work")}})
+    site = tmp_path / "site"
+    pkg, info = site / "reelsift", site / "reelsift-1.2.0.dist-info"
+    pkg.mkdir(parents=True); info.mkdir()
+    (pkg / "__init__.py").write_text("old")
+    (info / "RECORD").write_text("old")
+    monkeypatch.setattr(selfupdate, "_installed_dirs", lambda: [str(pkg), str(info)])
+    monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
+    pips = []
+
+    def pip(v):                                   # the "new" version replaces the files
+        pips.append(v)
+        (pkg / "__init__.py").write_text("new")
+        return ok()
+    monkeypatch.setattr(selfupdate, "_pip", pip)
+    monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: (pkg / "__init__.py").read_text() == "old")
+    assert not selfupdate.apply("1.3.0", current="1.2.0")
+    assert pips == ["1.3.0"]                      # nothing downloaded to go back
+    assert (pkg / "__init__.py").read_text() == "old" and (info / "RECORD").read_text() == "old"
+
+
+def test_never_copies_a_checkout(tmp_path, monkeypatch):
+    config.set_for_tests({"library": {"workdir": str(tmp_path / "work")}})
+    monkeypatch.setattr(selfupdate, "install_kind", lambda: "editable")
+    monkeypatch.setattr(selfupdate, "_installed_dirs", lambda: [str(tmp_path / "src" / "reelsift"), str(tmp_path / "x")])
+    assert selfupdate._backup() == ""
+
+
+# ---- in the worker: only between jobs, the version the hub asks for, then a restart
+def stand_in(monkeypatch, works=True):
+    done = {"applied": [], "restarted": 0}
+    monkeypatch.setattr(selfupdate, "can_update", lambda: True)
+    monkeypatch.setattr(selfupdate, "latest", lambda: "99.0.0")
+
+    def apply(v):
+        done["applied"].append(v)
+        if not works:
+            open(worker.wpath("STOP"), "w").close()      # end the test's loop after the failed try
+        return works
+    monkeypatch.setattr(selfupdate, "apply", apply)
+    monkeypatch.setattr(selfupdate, "restart", lambda: done.__setitem__("restarted", done["restarted"] + 1))
+    return done
+
+
+def test_worker_updates_when_idle(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True                                # nothing to do
+    hub.want = "latest"
+    done = stand_in(monkeypatch)
+    worker.main()
+    assert done == {"applied": ["99.0.0"], "restarted": 1}
+
+
+def test_worker_waits_for_its_batch_first(setup, monkeypatch):  # noqa: F811
+    hub = setup()
+    hub.want = "latest"
+    seen = []
+    done = stand_in(monkeypatch)
+    real = selfupdate.apply
+    monkeypatch.setattr(selfupdate, "apply", lambda v: seen.append(len(hub.results)) or real(v))
+    worker.main()
+    assert seen == [2] and done["restarted"] == 1         # both photos were finished before updating
+
+
+def test_worker_off_switches(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True
+    done = stand_in(monkeypatch)
+    hub.want = None                                       # a hub that doesn't ask: nothing happens
+    worker.main(once=True)
+    hub.want = "latest"
+    config.set_for_tests({**config.cfg(), "worker": {**config.cfg()["worker"], "auto_update": False}})
+    open(worker.wpath("STOP"), "w").close()
+    worker.main()
+    assert done["applied"] == []
+    assert worker.caps([])["update"] == "automatic updates are off here"
+
+
+def test_a_failed_update_is_told_to_the_hub(setup, monkeypatch):  # noqa: F811
+    hub = setup(files=())
+    hub.batch_given = True
+    hub.want = "latest"
+    monkeypatch.setattr(selfupdate, "status", lambda: "update to 99.0.0 failed: the new version didn't start")
+    done = stand_in(monkeypatch, works=False)
+    worker.main()
+    assert done == {"applied": ["99.0.0"], "restarted": 0}
+    assert "failed" in hub.heartbeats[-1]["caps"]["update"]

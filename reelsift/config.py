@@ -132,6 +132,7 @@ DEFAULTS: dict = {
         "scratch": "",             # temporary files (empty: <workdir>/worker); needs room for one video and its encode
         "analyse": True,           # also look at photos for the hub (faces, search) when there's nothing to encode;
                                    # needs the AI extra (pip install "reelsift[ai-cuda]", or [ai] for the CPU)
+        "auto_update": True,       # install the Reelsift version the hub asks for (from GitHub releases), between jobs
     },
     "people": {
         # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.

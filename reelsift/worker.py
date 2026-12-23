@@ -753,6 +753,7 @@ def main(once=False) -> None:
         raise SystemExit("ffmpeg is needed: https://ffmpeg.org/download.html (or: winget install ffmpeg)")
     from .compress import SingleInstance
     selfupdate.clean_old_exes()
+    selfupdate.forget_old_failures()
     lock = SingleInstance("worker")
     if not lock.acquire():
         print("The worker is already running on this computer (`reelsift worker status` shows it)."); return

@@ -121,18 +121,32 @@ def target(want: str | None, current: str = __version__) -> str:
     return v
 
 
-def status() -> str:
+def status(current: str = __version__) -> str:
     """For the hub's Workers page: why this computer isn't updating, or what went wrong last."""
     kind = install_kind()
     if kind == "editable":
         return "developer install: updates by pulling"
     if kind != "pip":
         return "not installed as a package: can't update itself"
-    failed = _state().get("failed", {})
+    failed = {v: why for v, why in _state().get("failed", {}).items() if parse(v) and parse(v) > parse(current)}
     if failed:
         v = max(failed, key=parse)
         return f"update to {v} failed: {failed[v]}"[:300]
     return ""
+
+
+def forget_old_failures(current: str = __version__) -> None:
+    """Failures for versions at or below the installed one no longer matter (it got past them another way):
+    drop them, so the hub stops showing them and they no longer block anything."""
+    st = _state()
+    failed = st.get("failed", {})
+    keep = {v: why for v, why in failed.items() if parse(v) and parse(v) > parse(current)}
+    if keep != failed:
+        if keep:
+            st["failed"] = keep
+        else:
+            st.pop("failed", None)
+        _save(st)
 
 
 def can_update() -> bool:

@@ -74,7 +74,7 @@ def test_update_that_breaks_puts_the_old_version_back(work, monkeypatch):
     assert not selfupdate.apply("1.3.0", current="1.2.0")
     assert pips == ["1.3.0", "1.2.0"]
     assert selfupdate.target("latest", "1.2.0") == ""                     # not tried again
-    assert "1.3.0 failed" in selfupdate.status()
+    assert "1.3.0 failed" in selfupdate.status(current="1.2.0")
 
 
 def test_pip_failing_is_reported(work, monkeypatch):
@@ -83,7 +83,7 @@ def test_pip_failing_is_reported(work, monkeypatch):
     monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: True)
     monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
     assert not selfupdate.apply("1.3.0", current="1.2.0")
-    assert selfupdate.status() == "update to 1.3.0 failed: there's no release v1.3.0 on GitHub"
+    assert selfupdate.status(current="1.2.0") == "update to 1.3.0 failed: there's no release v1.3.0 on GitHub"
 
 
 def test_the_copy_goes_back_without_the_internet(tmp_path, monkeypatch):
@@ -229,4 +229,17 @@ def test_windows_failed_update_brings_the_launcher_back(windows_venv, monkeypatc
     assert not selfupdate.apply("1.3.0", current="1.2.0")
     assert (windows_venv / "reelsift.exe").read_text() == "old launcher"
     assert not list(windows_venv.glob("*.old-*"))
-    assert "Access is denied" in selfupdate.status()                  # the real reason, not "Check the permissions."
+    assert "Access is denied" in selfupdate.status(current="1.2.0")                  # the real reason, not "Check the permissions."
+
+
+def test_old_failures_are_forgotten(work, monkeypatch):
+    monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
+    selfupdate._save({"failed": {"1.2.1": "Check the permissions.", "1.4.0": "pip took too long"}})
+    assert selfupdate.status(current="1.2.3") == "update to 1.4.0 failed: pip took too long"
+    selfupdate._save({"failed": {"1.2.1": "Check the permissions."}})
+    assert selfupdate.status(current="1.2.3") == ""                     # installed past it another way
+    selfupdate.forget_old_failures(current="1.2.3")
+    assert "failed" not in selfupdate._state()
+    selfupdate._save({"failed": {"1.2.1": "x", "1.4.0": "y"}})
+    selfupdate.forget_old_failures(current="1.2.3")
+    assert selfupdate._state()["failed"] == {"1.4.0": "y"}             # still skipped until it's fixed

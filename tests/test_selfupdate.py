@@ -18,6 +18,7 @@ def work(tmp_path, monkeypatch):
     config.set_for_tests({"library": {"workdir": str(tmp_path / "work")}})
     monkeypatch.setattr(selfupdate, "latest", lambda: "1.3.0")
     monkeypatch.setattr(selfupdate, "_backup", lambda: "")       # never touch the real install in tests
+    monkeypatch.setattr(selfupdate, "_scripts_dir", lambda: str(tmp_path / "no-scripts"))   # nor its launchers
     return tmp_path
 
 
@@ -190,3 +191,42 @@ def test_a_failed_lookup_waits_before_trying_again(monkeypatch):
     monkeypatch.setattr(selfupdate, "_latest", (time.time() - selfupdate.LATEST_RETRY - 1, ""))
     selfupdate.latest()
     assert len(calls) == 2
+
+
+@pytest.fixture
+def windows_venv(work, monkeypatch):
+    """A Windows venv whose reelsift.exe is running: pip may not overwrite it, but it may be renamed."""
+    scripts = work / "venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "reelsift.exe").write_text("old launcher")
+    (scripts / "python.exe").write_text("python")
+    monkeypatch.setattr(selfupdate, "WINDOWS", True)
+    monkeypatch.setattr(selfupdate, "_scripts_dir", lambda: str(scripts))
+    monkeypatch.setattr(selfupdate, "install_kind", lambda: "pip")
+    monkeypatch.setattr(selfupdate, "_put_back", lambda backup, v: True)
+    return scripts
+
+
+def test_windows_update_moves_the_running_launcher_aside(windows_venv, monkeypatch):
+    def pip(v):
+        assert not (windows_venv / "reelsift.exe").exists()          # out of pip's way
+        (windows_venv / "reelsift.exe").write_text("new launcher")
+        return ok()
+    monkeypatch.setattr(selfupdate, "_pip", pip)
+    monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: True)
+    assert selfupdate.apply("1.3.0", current="1.2.0")
+    assert (windows_venv / "reelsift.exe").read_text() == "new launcher"
+    assert (windows_venv / "python.exe").exists()                     # nothing else touched
+    assert len(list(windows_venv.glob("reelsift.exe.old-*"))) == 1    # still in use until this process ends
+    selfupdate.clean_old_exes()                                       # the next start tidies it
+    assert not list(windows_venv.glob("*.old-*"))
+
+
+def test_windows_failed_update_brings_the_launcher_back(windows_venv, monkeypatch):
+    err = "ERROR: Could not install packages due to an OSError: [WinError 5] Access is denied: 'x'\nCheck the permissions."
+    monkeypatch.setattr(selfupdate, "_pip", lambda v: subprocess.CompletedProcess([], 1, "", err))
+    monkeypatch.setattr(selfupdate, "_runs", lambda v, worker=True: True)
+    assert not selfupdate.apply("1.3.0", current="1.2.0")
+    assert (windows_venv / "reelsift.exe").read_text() == "old launcher"
+    assert not list(windows_venv.glob("*.old-*"))
+    assert "Access is denied" in selfupdate.status()                  # the real reason, not "Check the permissions."

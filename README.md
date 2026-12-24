@@ -368,10 +368,23 @@ computer is free.
 reelsift worker enroll --hub https://hub.example.com --code <one-time code from the hub>
 reelsift worker                  # take jobs until stopped (reelsift autostart on --worker: now and at log-in)
 reelsift worker editing on       # no jobs while you edit; the hub sends them to other computers
+reelsift worker pause | resume   # no new jobs / jobs again
+reelsift worker status | log     # what it's doing, its settings, and its recent log
+reelsift worker update           # install the version the hub asks for, after the current job
 ```
 
 It is as polite as `reelsift compress`: same priority, frozen while a game runs (the hub sees it as "gaming" and
 waits), and it resumes downloads and uploads after a dropped connection. Settings: `[worker]`.
+
+**It makes way for you.** On Windows, while you are using the computer (keyboard or mouse in the last 2 minutes)
+and other programs need more than 50% of the CPU or 30% of an NVIDIA graphics card for half a minute, the encode is
+frozen, not cancelled. It goes on when they've been quiet for 2 minutes, or 2 minutes after you stop. Browsing the
+web doesn't come near that.
+
+**Its settings are the same here and on the hub.** Paused, editing, pausing for games, making way for you (and its
+two levels) and looking at photos can be changed on the hub's page for this computer, or here with the commands
+above; a change on either side reaches the other within a minute. A hub that doesn't keep them leaves everything as
+set here.
 
 With the AI extra installed, it also looks at photos for the hub when there's nothing to encode: a small batch at a
 time, the same faces and CLIP models as `reelsift scan`, each file deleted once looked at, and only the results sent
@@ -574,7 +587,7 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 | `reelsift tidy` | Show what you dropped. `--to DIR --apply` moves it, `--undo` puts it back |
 | `reelsift export` | The whole plan as a CSV, for a spreadsheet or your own scripts |
 | `reelsift models` | Download the AI models now (for offline use later) |
-| `reelsift worker` | Encode videos for a media hub. `enroll --hub URL --code CODE`, `editing on\|off`, `pause`, `resume`, `status`, `--once` |
+| `reelsift worker` | Encode videos for a media hub. `enroll --hub URL --code CODE`, `editing on\|off`, `pause`, `resume`, `status`, `log`, `update`, `start`, `stop`, `restart`, `--once` |
 | `reelsift autostart on\|off` | Run compression now and at log-in (`--worker`: the hub worker); only one of each runs at a time |
 | `reelsift doctor` | Check the install: Python, ffmpeg, GPU, settings, folders |
 

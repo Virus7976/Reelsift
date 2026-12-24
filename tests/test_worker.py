@@ -22,6 +22,7 @@ class FakeHub:
         self.job_taken = False
         self.cancel = False
         self.calls, self.progress, self.heartbeats = [], [], []
+        self.settings_reply = None       # a hub that keeps the worker's settings answers heartbeats with these
         self.upload = bytearray()
         self.completed = self.failed = None
         hub = self
@@ -58,7 +59,8 @@ class FakeHub:
                 if not self.authed():
                     return self.reply(401, {"detail": "no"})
                 if path == "/api/v1/worker/heartbeat":
-                    hub.heartbeats.append(json.loads(data)); return self.reply(200, {"ok": True})
+                    hub.heartbeats.append(json.loads(data))
+                    return self.reply(200, {"ok": True, **(hub.settings_reply or {})})
                 if path == "/api/v1/worker/lease":
                     if hub.job_taken:
                         return self.reply(204)
@@ -202,3 +204,47 @@ def test_pauses_while_a_game_runs(setup, monkeypatch):
     worker.main(once=True)
     assert any(p["phase"] == "paused (game)" for p in hub.progress)
     assert hub.completed
+
+
+def test_settings_kept_the_same_as_the_hubs(setup):
+    hub = setup()
+    worker.main(once=True)                                   # an older hub: settings are sent, nothing comes back
+    assert hub.heartbeats[0]["settings"]["paused"] is False and hub.heartbeats[0]["settings_rev"] == 0
+    assert hub.completed
+    # paused on the hub
+    hub.job_taken, hub.completed = False, None
+    hub.settings_reply = {"settings": {**hub.heartbeats[0]["settings"], "paused": True, "back_off_cpu": 70},
+                          "settings_rev": 2}
+    worker.main(once=True)
+    assert worker.state()[0] == "paused" and not hub.job_taken
+    k = worker.load_key()
+    assert k["settings_rev"] == 2 and k["settings"]["back_off_cpu"] == 70
+    # resumed on this computer: the change goes to the hub, which takes it
+    hub.settings_reply = {"settings": {**hub.settings_reply["settings"], "paused": False}, "settings_rev": 3}
+    worker.switch("paused", False)
+    assert hub.heartbeats[-1]["changes"] == {"paused": False}
+    assert worker.load_key()["changes"] == {} and worker.load_key()["settings_rev"] == 3
+    worker.main(once=True)
+    assert hub.completed and "changes" not in hub.heartbeats[-1]
+    # "look at photos" off on the hub: the heartbeat no longer offers to look at photos
+    hub.settings_reply = {"settings": {**hub.settings_reply["settings"], "analyse": False}, "settings_rev": 4}
+    worker.Worker().heartbeat()
+    worker.Worker().heartbeat()
+    assert "analyse" not in hub.heartbeats[-1]["caps"] and hub.heartbeats[-1]["settings"]["analyse"] is False
+
+
+def test_makes_way_for_the_person_at_the_pc(setup, monkeypatch):
+    import time
+    from reelsift import hubsettings
+    hub = setup(args=["-re"] + ENCODE)
+    monkeypatch.setattr(hubsettings.BackOff, "BUSY_FOR", 0)
+    monkeypatch.setattr(hubsettings.BackOff, "QUIET_FOR", 0)
+    monkeypatch.setattr(worker, "idle_seconds", lambda: 5)               # someone is at the keyboard
+    started = {}
+
+    def others(self, ps, t):                                              # a big program for the first 2 seconds
+        return (90.0 if time.time() - started.setdefault("t", time.time()) < 2 else 3.0), None
+    monkeypatch.setattr(worker.Looking, "others", others)
+    worker.main(once=True)
+    assert any(p["phase"] == "paused (someone is using the PC)" for p in hub.progress)
+    assert hub.completed and hub.failed is None                          # held, then finished: nothing lost

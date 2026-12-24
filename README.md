@@ -428,6 +428,17 @@ any of the hub's own jobs:
 - `reelsift worker local off` (or the switch on the hub's page) means the hub never reads or changes files on this
   computer. `local on` allows it again.
 
+**Helping a full computer.** A computer too full to hold an original and its compressed copy can have every worker
+help: the hub writes each checked copy to a destination folder, in the same folders, and the computer's originals
+aren't touched (deleting them is a separate step later). Another worker fetches an original straight from that
+computer, with a ticket the hub signed for that one file, served only to the home network and only if the file
+hasn't changed (on the page's port + 1). If it can't reach it, the computer sends that file to the hub instead.
+`lend = false` in `[worker]` turns lending off.
+
+On Windows, other computers can only reach Reelsift (its page, and files for helping) once a firewall rule lets
+them in. `reelsift lan allow`, the installer, or the button on the Folders page adds one narrow rule after one
+Windows admin prompt: Reelsift's two ports, home network only, Private networks only. Updates never ask again.
+
 It also keeps itself up to date. The hub says which Reelsift its workers should run (`latest`, a version, or
 `off`); between jobs the worker installs that release from this repo's GitHub releases, with the extras it already
 has, checks the new version starts, and restarts on it. If it doesn't start, the old version is copied back and that

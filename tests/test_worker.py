@@ -118,7 +118,7 @@ ENCODE = ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", "{in}", "-vf", 
 def setup(tmp_path, monkeypatch):
     config.set_for_tests({"library": {"workdir": str(tmp_path / "work")},
                           "compress": {"pause_for_games": False, "keep_awake": False, "resume_after_sec": 0},
-                          "worker": {"encoders": ["libx265"]}})
+                          "worker": {"encoders": ["libx265"], "lend": False}})
     if "libx265" not in worker.find_encoders():
         pytest.skip("this ffmpeg has no libx265")
     monkeypatch.setattr(worker, "PROGRESS_SEC", 0)
@@ -221,8 +221,9 @@ def test_settings_kept_the_same_as_the_hubs(setup):
     assert k["settings_rev"] == 2 and k["settings"]["back_off_cpu"] == 70
     # resumed on this computer: the change goes to the hub, which takes it
     hub.settings_reply = {"settings": {**hub.settings_reply["settings"], "paused": False}, "settings_rev": 3}
-    worker.switch("paused", False)
-    assert hub.heartbeats[-1]["changes"] == {"paused": False}
+    n = len(hub.heartbeats)
+    worker.switch("paused", False)          # (a heartbeat thread from the last run may also send one meanwhile)
+    assert {"paused": False} in [h.get("changes") for h in hub.heartbeats[n:]]
     assert worker.load_key()["changes"] == {} and worker.load_key()["settings_rev"] == 3
     worker.main(once=True)
     assert hub.completed and "changes" not in hub.heartbeats[-1]

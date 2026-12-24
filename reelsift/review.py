@@ -810,9 +810,9 @@ class H(BaseHTTPRequestHandler):
                     reload_data()           # the scan finished: show what it found
                 return self.send(200, {**st, "summary": summary()})
             if u.path == "/api/compress":
-                from . import app
+                from . import app, lend
                 return self.send(200, {"hub": app.hub_joined(), "asked": app.compress_asked(), **app.compress_status(),
-                                       "kept": app.kept_summary(max_age=5)})
+                                       "kept": app.kept_summary(max_age=5), "lan_rule": lend.rule_there()})
             if u.path in ("/", "/m", "/desktop"):
                 return self.page(u.path == "/m" or (u.path == "/" and mobile_ua))
             if u.path == "/clip":
@@ -926,6 +926,12 @@ class H(BaseHTTPRequestHandler):
             if u == "/api/folders/refresh":
                 from . import app
                 app.refresh_tree(); return self.send(200, {"ok": True})
+            if u == "/api/lan/allow":
+                from . import lend
+                if self.client_address[0] not in ("127.0.0.1", "::1"):
+                    return self.send(403, {"error": "Only on this computer: Windows asks its admin."})
+                ok, msg = lend.allow()
+                return self.send(200, {"ok": ok, "message": msg})
             if u == "/api/compress":
                 from . import app
                 if body.get("do") == "stop":

@@ -228,6 +228,19 @@ def cmd_worker(a):
         watchdog.run_child() if watchdog.watched() else watchdog.main()
 
 
+def cmd_lan(a):
+    from . import lend
+    if a.action == "allow":
+        ok, msg = lend.allow()
+        print(msg)
+        raise SystemExit(0 if ok else 1)
+    r = lend.rule_there()
+    print({None: "No firewall rule is needed on this computer.",
+           True: "Other computers on the home network can reach Reelsift here.",
+           False: "Windows blocks other computers from reaching Reelsift here: run `reelsift lan allow` "
+                  "(one admin prompt)."}[r])
+
+
 def cmd_doctor(a):
     from .util import find_tool
     ok = lambda b: "ok " if b else "-- "
@@ -346,6 +359,9 @@ def main(argv=None):
     s.add_argument("--hub", help="the hub's address, e.g. https://hub.example.com"); s.add_argument("--code", help="one-time code from the hub")
     s.add_argument("--name", help="what this computer is called on the hub (default: its name)")
     s.add_argument("--once", action="store_true", help="one job, then stop"); s.set_defaults(fn=cmd_worker)
+    s = sub.add_parser("lan", help="let other computers on the home network reach Reelsift here (Windows: one "
+                                   "admin prompt, once)")
+    s.add_argument("action", choices=["allow", "status"], nargs="?", default="status"); s.set_defaults(fn=cmd_lan)
     sub.add_parser("doctor", help="check the install").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("test-moments", help="score files and print the result"); s.add_argument("paths", nargs="+"); s.set_defaults(fn=cmd_test_moments)
     a = p.parse_args(argv)

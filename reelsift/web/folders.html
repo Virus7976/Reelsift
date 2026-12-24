@@ -125,8 +125,11 @@ function drawComp(){
   else h+=`<p>${num(k.videos)} kept video${k.videos==1?'':'s'}, ${size(k.bytes)}.</p>
      <p class="small mute">Compressed copies go to your output folder; the originals stay where they are.</p>
      <button onclick="compDo('start')">Compress them</button>`;
+  if(C.hub&&C.lan_rule===false) h+=`<p class="small warn" style="margin-top:1em">Windows stops the other computers from reaching Reelsift here, so they can't help compress this computer's videos (or open this page).</p>
+     <button class="g" onclick="lanAllow()">Allow other computers on the home network</button> <span class="small mute">Windows asks once; only Reelsift, only from your home network.</span>`;
   $('#compress').innerHTML=h;
 }
+async function lanAllow(){ const r=await (await post('/api/lan/allow',{})).json(); alert(r.message||r.error||''); compState(); }
 async function compDo(what){ await post('/api/compress',{do:what}); setTimeout(compState,800); }
 async function scanDo(what){ await post('/api/scan',{do:what}); setTimeout(scanState,800); }
 

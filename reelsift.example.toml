@@ -118,6 +118,8 @@ scratch = ""              # temporary files (empty: <workdir>/worker); room for 
 analyse = true            # also look at photos for the hub (faces, search) when there's nothing to encode (AI extra)
 auto_update = true      # install the Reelsift version the hub asks for (from GitHub releases), between jobs
 local_files = true        # let the hub shrink videos in folders picked for this computer (after its owner approves)
+lend = true              # serve an original to another worker on the home network when the hub signed a ticket for it
+                          # (page port + 1), so they can help compress a full PC
 
 [people]
 known = "~/Reelsift/People"        # one folder per person with a few photos; matching groups are named for you

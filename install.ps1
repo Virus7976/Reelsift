@@ -105,6 +105,11 @@ $env:Path = "$env:Path;$bin"
 Write-Host ""
 & "$bin\reelsift.exe" doctor
 Write-Host ""
+# Other computers on the home network: the page from a phone or another PC, and workers helping each other.
+# Windows blocks them until a rule lets them in; this asks once (one admin prompt) and never again.
+Step "Home network"
+& "$bin\reelsift.exe" lan allow
+Write-Host ""
 # 5. Reelsift's page: a Start-menu shortcut, started at sign-in, and opened now. Folders and the scan are picked there.
 Step "Reelsift's page"
 & "$bin\reelsift.exe" web install

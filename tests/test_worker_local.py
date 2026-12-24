@@ -60,7 +60,7 @@ class Hub:
                 if p == "/api/v1/worker/lease":
                     return self.reply(200, hub.jobs.pop(0)) if hub.jobs else self.reply(204)
                 if p == "/api/v1/worker/local/tree":
-                    hub.trees.append(b["folders"]); return self.reply(200, {"ok": True})
+                    hub.trees.append(b["folders"]); hub.sizes = b.get("sizes"); return self.reply(200, {"ok": True})
                 if p.endswith("/files"):
                     hub.posted += b["files"]; return self.reply(200, {"ok": True})
                 if p.endswith("/scanned"):
@@ -150,6 +150,7 @@ def test_folder_list_and_the_look(pc):
     tree = pc.hub.trees[-1]
     assert str(pc.D / "Videos" / "2024") in tree
     assert not any(".hidden" in f or "_media_holding" in f for f in tree)
+    assert len(pc.hub.sizes) == len(tree) and all(t >= v >= 0 and nv >= 0 and np_ >= 0 for t, v, nv, np_ in pc.hub.sizes)
     make_video(pc.D / "Videos" / "old" / "skip.mp4", seconds=1)
     (pc.D / "Videos" / "2024" / "broken.mov").write_bytes(b"not a video")
     (pc.D / "Videos" / "2024" / "notes.txt").write_text("x")

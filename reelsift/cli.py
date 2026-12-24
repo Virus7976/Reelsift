@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 import sys
 
 from . import __version__, config
@@ -36,6 +37,45 @@ def cmd_init(a):
 
 
 def cmd_scan(a):
+    from . import app
+    try:
+        _scan(a)
+    except BaseException as e:
+        app.write_scan_result(False, f"{type(e).__name__}: {e}")
+        raise
+    app.write_scan_result(True)
+
+
+def cmd_web(a):
+    """Reelsift's page in the background. With no options: start it if it isn't running, then open it."""
+    from . import app
+    if a.serve:
+        from . import review
+        from .worker import load_key
+        review.serve(open_browser=False, lan=a.lan or bool(load_key().get("token")), background=True)
+        return
+    if a.action == "stop":
+        app.stop_page(); print("Reelsift's page is stopped."); return
+    if a.action in ("install", "uninstall"):
+        from . import autostart
+        (autostart.enable if a.action == "install" else autostart.disable)("web")
+        autostart.menu_shortcut(a.action == "install")
+        return
+    if not app.page_answers():
+        app.start_page()
+        for _ in range(120):
+            if app.page_answers():
+                break
+            time.sleep(0.5)
+    url = app.page_url(False)
+    if a.no_open:
+        print(url)
+    else:
+        import webbrowser
+        webbrowser.open(url)
+
+
+def _scan(a):
     from . import catalog
     from .util import log
     catalog.scan("src"); catalog.scan("arc"); catalog.hash_sources(); catalog.hash_archive()
@@ -267,6 +307,13 @@ def main(argv=None):
     s.set_defaults(fn=cmd_import)
     s = sub.add_parser("scan", help="index, analyse and sort"); s.add_argument("--no-ai", action="store_true")
     s.add_argument("--limit", type=int); s.set_defaults(fn=cmd_scan)
+    s = sub.add_parser("web", help="Reelsift's page: start it in the background (if needed) and open it; "
+                                   "stop; install (Start-menu shortcut, start at sign-in); uninstall")
+    s.add_argument("action", nargs="?", default="open", choices=["open", "stop", "install", "uninstall"])
+    s.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--lan", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--no-open", action="store_true", help="print the address instead of opening it")
+    s.set_defaults(fn=cmd_web)
     s = sub.add_parser("review", help="open the review app"); s.add_argument("--phone", action="store_true")
     s.add_argument("--no-browser", action="store_true"); s.add_argument("--port", type=int); s.set_defaults(fn=cmd_review)
     s = sub.add_parser("people", help="name the people found")

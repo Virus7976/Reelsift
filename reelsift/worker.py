@@ -38,7 +38,7 @@ import urllib.request
 
 from . import __version__, selfupdate
 from .config import cfg, expand
-from . import keepawake, watchdog
+from . import hubsettings, keepawake, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
@@ -360,13 +360,52 @@ def state() -> tuple[str, str]:
     if k.get("editing"):
         return "editing", "editing on this computer"
     if k.get("paused"):
-        return "paused", "paused on this computer"
-    if cfg()["compress"]["pause_for_games"]:
+        return "paused", "paused on this computer or from the hub"
+    if hubsettings.now(k)["pause_for_games"]:
         from .compress import running_game
         g = running_game()
         if g:
             return "gaming", f"{g} is running"
     return "available", ""
+
+
+class Looking:
+    """How busy the other programs are, for making way for the person at the PC: CPU % of the whole computer
+    without the encode (and what it started), and the graphics card % (NVIDIA; read at most every 5 seconds)."""
+    def __init__(self):
+        self.at, self.gpu = 0.0, None
+        try:
+            import psutil
+            psutil.cpu_percent(interval=None)
+            self.cores = psutil.cpu_count() or 1
+        except Exception:  # noqa: BLE001
+            self.cores = 1
+
+    def others(self, ps, t: float) -> tuple[float, float | None]:
+        try:
+            import psutil
+            total = psutil.cpu_percent(interval=None)
+            mine = ps.cpu_percent(interval=None) + sum(c.cpu_percent(interval=None) for c in ps.children(recursive=True))
+            cpu = max(0.0, total - mine / self.cores)
+        except Exception:  # noqa: BLE001
+            cpu = 0.0
+        if t - self.at >= 5:
+            self.at = t
+            self.gpu = load_gpu()
+        return cpu, self.gpu
+
+
+def load_gpu() -> float | None:
+    """The graphics card's use in % (NVIDIA only), or None."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None
+    try:
+        out = subprocess.run([smi, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True,
+                             text=True, timeout=5, creationflags=NO_WINDOW).stdout.strip().splitlines()
+        return float(out[0])
+    except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 class Cancelled(Exception):
@@ -398,14 +437,17 @@ class Worker:
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self) -> None:
         st, why = state()
+        part = hubsettings.heartbeat_part(load_key())
+        looks = self.analyse if part["settings"]["analyse"] else None     # "look at photos" off: no photo batches
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
-                                 "caps": {**caps(self.encoders, self.analyse), "awake": self.awake.status,
+                                 "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
                                           **({"problem": self.problem} if self.problem else {})},
-                                 **({"batch": self.batch} if self.batch else {})},
+                                 **part, **({"batch": self.batch} if self.batch else {})},
                                 wait_busy=False)
         if code == 200 and isinstance(r, dict):
+            settle(r, part.get("changes"))
             if r.get("batch_gone") and r.get("batch_gone") == self.batch:
                 self.batch_gone = self.batch    # do_batch and fetch stop at their next step
             self.want = r.get("reelsift")
@@ -469,6 +511,12 @@ class Worker:
             if os.path.exists(wpath("RESTART")):
                 _remove(wpath("RESTART"))
                 if self.restart("asked from this computer (reelsift worker restart)"):
+                    return
+            if os.path.exists(wpath("UPDATE")):
+                _remove(wpath("UPDATE"))
+                say("asked from this computer to update now (reelsift worker update)")
+                selfupdate.forget_latest()
+                if self.update_now():
                     return
             job = None
             try:
@@ -537,7 +585,7 @@ class Worker:
     def pause(self, seconds: float) -> None:
         for _ in range(int(seconds)):
             alive()                         # waiting on purpose is not being stuck
-            if self.stopping or self.command or os.path.exists(wpath("STOP")) or os.path.exists(wpath("RESTART")):
+            if self.stopping or self.command or any(os.path.exists(wpath(f)) for f in ("STOP", "RESTART", "UPDATE")):
                 break
             time.sleep(1)
 
@@ -663,7 +711,10 @@ class Worker:
         cmd = [find_tool("ffmpeg"), "-progress", "pipe:1", "-nostats"] + args
         dur = float(job.get("duration") or 0)
         c = cfg()["compress"]
-        pause, after = c["pause_for_games"], c["resume_after_sec"]
+        after = c["resume_after_sec"]
+        hs = hubsettings.now(load_key())
+        pause = hs["pause_for_games"]
+        back, look = hubsettings.BackOff(), Looking()
         self.proc = p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                          text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         set_priority(p)
@@ -671,7 +722,7 @@ class Worker:
             import psutil
             ps = psutil.Process(p.pid)
         except Exception:
-            ps = None; pause = False
+            ps = None; pause = False; hs["back_off"] = False
         errs, pct = [], [0.0]
         threading.Thread(target=lambda: errs.extend(p.stderr.read().splitlines()[-20:]), daemon=True).start()
 
@@ -684,23 +735,40 @@ class Worker:
                     except ValueError:
                         pass
         threading.Thread(target=read_progress, daemon=True).start()
-        paused, clear_since, last = False, None, 0.0
+        paused, clear_since, last, held, why = False, None, 0.0, False, ""
         try:
             while p.poll() is None:
+                if hs["back_off"] and ps is not None:
+                    t = time.time()
+                    if t - look.at >= 5:
+                        hs = hubsettings.now(load_key())       # the hub may change the levels while a job runs
+                    was = back.held
+                    others, gpu = look.others(ps, t)
+                    held = back.step(t, idle_seconds(), others, gpu, hs["back_off_cpu"], hs["back_off_gpu"],
+                                     on=hs["back_off"])
+                    if held != was:
+                        say(f"job {jid}: " + ("making way for the person at this computer" if held else
+                                              "the person at this computer is done - encoding again"))
                 g = running_game() if pause else None
+                g = g or ("someone is using this computer" if held else None)
                 if g:
                     clear_since = None
                     if not paused:
-                        ps.suspend(); paused = True; say(f"job {jid}: paused, {g} is running")
+                        ps.suspend(); paused = True; why = g
+                        if not held:
+                            say(f"job {jid}: paused, {g} is running")
                 elif paused:
                     clear_since = clear_since or time.time()
-                    if time.time() - clear_since >= after:
-                        ps.resume(); paused = False; say(f"job {jid}: game closed - encoding again")
+                    if time.time() - clear_since >= after or why == "someone is using this computer":
+                        ps.resume(); paused = False
+                        if why != "someone is using this computer":
+                            say(f"job {jid}: game closed - encoding again")
                 if paused:
                     alive()                 # held for a game on purpose: not stuck
                 if time.time() - last > PROGRESS_SEC:
                     try:
-                        self.progress(jid, pct[0], "paused (game)" if paused else "encode")
+                        self.progress(jid, pct[0], ("paused (someone is using the PC)" if why == "someone is using this computer"
+                                                    else "paused (game)") if paused else "encode")
                     except Cancelled:
                         if paused:
                             ps.resume()
@@ -955,15 +1023,28 @@ def enroll(hub: str, code: str, name: str | None = None) -> None:
     print("Start taking jobs with: reelsift worker      (or at log-in: reelsift autostart on --worker)")
 
 
+def settle(reply, sent) -> None:
+    """Apply the hub's settings from a heartbeat's answer (see hubsettings)."""
+    k = load_key()
+    if hubsettings.apply(k, reply, sent):
+        save_key(k)
+        s = hubsettings.now(k)
+        if (reply or {}).get("settings") and sent is None:
+            say(f"settings from the hub: {', '.join(f'{n}={v}' for n, v in sorted(s.items()))}")
+
+
 def switch(what: str, on: bool) -> None:
     k = load_key()
     if not k.get("token"):
         raise SystemExit("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE")
-    k[what] = on
+    hubsettings.change(k, what, on)
     save_key(k)
     st, why = state()
-    Hub(k["hub"], k["token"]).call("POST", "/api/v1/worker/heartbeat", {"version": version(), "state": st,
-                                                                        "state_reason": why})
+    part = hubsettings.heartbeat_part(k)
+    code, r = Hub(k["hub"], k["token"]).call("POST", "/api/v1/worker/heartbeat", {"version": version(), "state": st,
+                                                                                  "state_reason": why, **part})
+    if code == 200:
+        settle(r, part.get("changes"))
     print({("editing", True): "Editing: no jobs on this computer until 'reelsift worker editing off'.",
            ("editing", False): "Editing off: taking jobs again.",
            ("paused", True): "Paused: no new jobs until 'reelsift worker resume'.",
@@ -1022,6 +1103,13 @@ def console(action: str) -> None:
             start_background(); print("The worker wasn't running: starting it in the background."); return
         open(wpath("RESTART"), "w").close()
         print("The worker restarts after its current job.")
+    elif action == "update":
+        if not pid:
+            print("The worker isn't running: `reelsift worker start` starts it, and it updates when it starts."); return
+        open(wpath("UPDATE"), "w").close()
+        print("The worker installs the version the hub asks for after its current job (if there is a newer one).")
+    elif action == "log":
+        print(watchdog.logs_text() or "No log yet.")
 
 
 def status() -> None:
@@ -1031,6 +1119,9 @@ def status() -> None:
     st, why = state()
     print(f"Hub: {k['hub']}  (this computer: '{k.get('name')}', worker {k.get('worker_id')})")
     print(f"State: {st}{' - ' + why if why else ''}")
+    hs = hubsettings.now(k)
+    print("Settings: " + ", ".join(f"{n}={v}" for n, v in hs.items())
+          + ("  (kept the same as the hub's)" if k.get("settings_rev") else ""))
     print(f"Encoders here: {', '.join(find_encoders()) or 'none found'}")
     a = analyse_caps()
     print(f"Looks at photos: {'yes, on ' + a['device'] if a else 'no (needs the AI extra, and [worker] analyse = true)'}")

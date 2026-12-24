@@ -275,6 +275,99 @@ def scan_status() -> dict:
             "result": None if running else _read("scan.result", None)}
 
 
+# ---------- what was kept in the review ----------
+VIDEO_KINDS = ("video",)
+_kept_cache = {"at": 0.0, "v": None}
+
+
+def kept_videos(folders=None, skip=None) -> list[tuple[str, int, float]]:
+    """Videos kept in the review (keep, best or trim) that are still there, inside `folders` (default: the sources)
+    and not in `skip`: [(path, size, mtime)], biggest first. Dropped, duplicate and not yet reviewed files are not
+    in it: only what someone (or the suggestions they accepted) chose to keep."""
+    import sqlite3
+    from .config import sources
+    from .util import catalog_db, review_db
+    if not os.path.exists(review_db()) or not os.path.exists(catalog_db()):
+        return []
+    folders = list(folders) if folders is not None else sources()
+    skip = list(skip or []) + chosen()["skip"]
+    rc = sqlite3.connect(f"file:{review_db()}?mode=ro", uri=True, timeout=60)
+    try:
+        kept = {p.lower() for (p,) in rc.execute("SELECT path FROM review_files WHERE action IN ('keep','trim','best')")}
+    except sqlite3.Error:
+        kept = set()
+    finally:
+        rc.close()
+    if not kept:
+        return []
+    cc = sqlite3.connect(f"file:{catalog_db()}?mode=ro", uri=True, timeout=60)
+    try:
+        rows = cc.execute("SELECT path FROM files WHERE side='src' AND present=1 AND kind='video'").fetchall()
+    finally:
+        cc.close()
+    out = []
+    for (p,) in rows:
+        if p.lower() not in kept or not any(inside(p, f) for f in folders) or any(inside(p, x) for x in skip if x):
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        out.append((p, st.st_size, st.st_mtime))
+    return sorted(out, key=lambda x: -x[1])
+
+
+def kept_summary(max_age: float = 300) -> dict:
+    """{"videos", "bytes"} kept and ready to compress, worked out at most every few minutes (for the heartbeat)."""
+    if _kept_cache["v"] is None or time.time() - _kept_cache["at"] > max_age:
+        k = kept_videos()
+        _kept_cache.update(at=time.time(), v={"videos": len(k), "bytes": sum(x[1] for x in k)})
+    return _kept_cache["v"]
+
+
+def ask_compress() -> float:
+    """From the page on a hub worker: ask the hub to compress what was kept (the hub decides and an admin approves)."""
+    at = time.time()
+    _write("compress-asked.json", {"at": at})
+    return at
+
+
+def compress_asked() -> float | None:
+    return (_read("compress-asked.json", {}) or {}).get("at")
+
+
+def hub_joined() -> bool:
+    try:
+        from .worker import load_key
+        return bool(load_key().get("token"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ---------- compression on its own (no hub): `reelsift compress` in the background ----------
+def compress_pid() -> int | None:
+    return _alive(_read("compress.pid", None), "compress")
+
+
+def start_compress() -> int:
+    if compress_pid():
+        return compress_pid()
+    with open(wpath("compress.log"), "w", encoding="utf-8"):
+        pass
+    pid = _spawn(_cmd("compress", "--once"), "compress.log")
+    _write("compress.pid", {"pid": pid, "started": time.time()})
+    return pid
+
+
+def stop_compress() -> None:
+    _stop(compress_pid())
+
+
+def compress_status() -> dict:
+    info = _read("compress.pid", None) or {}
+    return {"running": bool(compress_pid()), "started": info.get("started"), "line": _last_line("compress.log")}
+
+
 # ---------- a hub worker looks after both ----------
 class Keeper:
     """Keeps the page and the scan the way the hub wants them on this worker, across crashes and restarts."""
@@ -396,10 +489,17 @@ class Keeper:
         on = bool(hello)
         lan = bool(hello and hello.get("lan"))
         c = chosen()
+        from .config import sources
+        try:
+            kept = kept_summary()
+        except Exception as e:  # noqa: BLE001 - the rest still goes
+            kept = {"videos": 0, "bytes": 0, "error": f"{type(e).__name__}: {e}"[:200]}
         out = {"page": {"wanted": w["page"], "running": on, "lan": lan,
                         **({"url": page_url(True)} if lan else {}), "problem": self.gave_up["page"]},
                "scan": {"wanted": w["scan"], **scan_status(), "problem": self.gave_up["scan"]},
-               "folders": len(c["folders"]), "skip": len(c["skip"])}
+               "folders": len(c["folders"]), "skip": len(c["skip"]),
+               "folder_paths": sources(), "skip_paths": c["skip"], "kept": kept,
+               "compress_asked": compress_asked()}
         if info.get("started"):
             out["page"]["started"] = info["started"]
         return out

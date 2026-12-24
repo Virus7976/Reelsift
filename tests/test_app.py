@@ -227,3 +227,66 @@ def test_the_page_in_the_background_picks_folders_and_scans(tmp_path):
         app.stop_page()
         app.stop_scan()
         config.set_for_tests({})
+
+
+# ---- what was kept: the hub's look on a worker, and the page's Compress button
+def _kept_library(work):
+    import sqlite3
+    from reelsift.util import review_db
+    src = work / "footage"
+    src.mkdir()
+    for n in ("keep.mp4", "drop.mp4", "unreviewed.mp4", "best.mov"):
+        (src / n).write_bytes(os.urandom(70_000 if n != "best.mov" else 90_000))
+    (src / "photo.jpg").write_bytes(os.urandom(70_000))
+    app.save_chosen([str(src)], [])
+    catalog.scan("src")
+    con = catalog.db()
+    con.execute("UPDATE files SET kind='video' WHERE ext IN ('.mp4', '.mov')")
+    con.commit()
+    rc = sqlite3.connect(review_db())
+    rc.execute("CREATE TABLE IF NOT EXISTS review_files(path TEXT PRIMARY KEY COLLATE NOCASE, action TEXT, trim TEXT, "
+               "source TEXT, grp TEXT, ts TEXT)")
+    for n, a in (("keep.mp4", "keep"), ("drop.mp4", "delete"), ("best.mov", "best"), ("photo.jpg", "keep")):
+        rc.execute("INSERT INTO review_files VALUES(?,?,NULL,'you','g',NULL)", (str(src / n), a))
+    rc.commit()
+    rc.close()
+    return src
+
+
+def test_only_kept_videos_are_offered(work):
+    src = _kept_library(work)
+    got = [os.path.basename(p) for p, _, _ in app.kept_videos()]
+    assert got == ["best.mov", "keep.mp4"]                       # biggest first; dropped, unreviewed, photos out
+    assert app.kept_videos(skip=[str(src)]) == []
+    assert app.kept_summary(max_age=0) == {"videos": 2, "bytes": 160_000}
+
+
+def test_the_hubs_look_on_a_worker_is_the_kept_videos(work, monkeypatch):
+    from reelsift import localjobs
+    src = _kept_library(work)
+    sent = []
+
+    class W:
+        stopping = False
+
+        class hub:
+            @staticmethod
+            def call(method, path, body=None, timeout=60):
+                sent.append((path, body))
+                return 200, {}
+    loc = localjobs.Local.__new__(localjobs.Local)
+    loc.w = W()
+    loc.say = lambda *a: None
+    loc.alive = lambda: None
+    monkeypatch.setattr(localjobs, "probe", lambda p: {"format": {}})
+    loc.scan({"run_id": 1, "folders": [str(src)], "skip": ["_media_holding"], "exts": [".mp4", ".mov"],
+              "source": "reelsift", "files": "/files", "done": "/done"}, [{"name": str(work)}])
+    files = [os.path.basename(f["path"]) for p, b in sent if p == "/files" for f in b["files"]]
+    assert files == ["best.mov", "keep.mp4"] and sent[-1][0] == "/done"
+
+
+def test_compress_on_a_worker_asks_the_hub(work, monkeypatch):
+    monkeypatch.setattr(app, "hub_joined", lambda: True)
+    assert app.compress_asked() is None
+    at = app.ask_compress()
+    assert app.compress_asked() == at

@@ -631,6 +631,13 @@ class Worker:
         v = selfupdate.target(self.want)
         if not v:
             return False
+        if watchdog.watched():          # pip can't replace files this process has open (Windows): the watchdog does it
+            say(f"update: {v}: handing over to the watchdog, which installs it with nothing of Reelsift running")
+            selfupdate.hand_over(v)
+            self.stopping = True
+            self.awake.stop()
+            watchdog.child_exit(watchdog.UPDATE)
+            return True                 # only reached in tests, where child_exit is stood in
         if selfupdate.apply(v):
             return self.restart(f"{v} is installed")
         self.heartbeat()        # tell the hub it failed (caps.update)

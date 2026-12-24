@@ -5,6 +5,9 @@
 - a clean stop (exit 0) ends the watchdog too;
 - RESTART (a restart, or an update that installed new code) starts everything again, the watchdog included, so
   both run the newest code;
+- UPDATE: the worker handed over a version to install. With the worker gone, the watchdog stops the other Reelsift
+  programs from this install (Windows won't let pip replace a file one of them has open), installs it, starts them
+  again and then itself and the worker, on the new version (or the old one, put back, if it failed);
 - FATAL (the hub doesn't know this computer, ffmpeg is missing) stops at once: trying again can't help;
 - anything else is a crash: start the worker again after a wait that grows (10 s up to 30 min). After
   GIVE_UP_AFTER crashes within an hour, tell the hub and stop the worker. The watchdog itself stays, checking in
@@ -33,6 +36,7 @@ from . import __version__
 from .util import NO_WINDOW, WINDOWS, log, wpath
 
 RESTART = 75                # "start me again" (restart, or an update installed new code)
+UPDATE = 77                 # "install the version I handed over, with nothing of Reelsift running, then start again"
 FATAL = 78                  # "don't start me again": nothing will change by trying
 STALLED = 76                # the watchdog stopped a stuck worker (counted like a crash: started again after a wait)
 ENV = "REELSIFT_WATCHED"    # set for the worker the watchdog starts
@@ -315,6 +319,11 @@ class Watchdog:
                 return 0
             if code == RESTART:
                 return RESTART
+            if code == UPDATE:
+                from . import selfupdate
+                if self.update(selfupdate.handed_over()) == RESTART:
+                    return RESTART
+                continue                    # not installed: the worker starts again on what it was (not a crash)
             if code == FATAL:
                 send_outbox()
                 return 0
@@ -390,6 +399,19 @@ class Watchdog:
         return True
 
 
+    def update(self, version: str):
+        """Install `version` with no worker and no other Reelsift program running; start the others again either
+        way. RESTART when it's installed, else "again"."""
+        from . import selfupdate
+        if not version:
+            return "again"
+        saved = selfupdate.stop_others()
+        try:
+            ok = selfupdate.apply(version)
+        finally:
+            selfupdate.start_again(saved)
+        return RESTART if ok else "again"
+
     def park(self, hub=None):
         """The worker is stopped: check in with the hub and do what it asks. Returns "again" (start the worker
         again), RESTART (a different version is installed: start everything again) or 0 (stop)."""
@@ -425,7 +447,7 @@ class Watchdog:
                               f"{r.get('reelsift') or 'nothing'}, this is {__version__})"
                         continue
                     say(f"watchdog: the hub asked for {v}: installing it")
-                    if selfupdate.apply(v):
+                    if self.update(v) == RESTART:
                         return RESTART
                     why = f"{why.split(' | ')[0]} | update to {v} failed: {selfupdate.status() or 'see the log'}"
                     continue

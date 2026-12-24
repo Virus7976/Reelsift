@@ -338,3 +338,75 @@ def test_console_start_stop_restart(monkeypatch, tmp_path, capsys):
     worker.console("restart")
     worker.console("stop")
     assert started == [1, 1] and (tmp_path / "RESTART").exists() and (tmp_path / "STOP").exists()
+
+
+# ---- updating with nothing of Reelsift running (#62)
+def test_under_the_watchdog_the_worker_hands_the_update_over(setup, monkeypatch):  # noqa: F811
+    from reelsift import watchdog
+    hub = setup(files=())
+    hub.batch_given = True
+    hub.want = "latest"
+    done = stand_in(monkeypatch)
+    monkeypatch.setenv(watchdog.ENV, "1")
+    left = []
+
+    def leave(code):
+        left.append(code)
+        open(worker.wpath("STOP"), "w").close()           # end the test's loop
+    monkeypatch.setattr(watchdog, "child_exit", leave)
+    worker.main()
+    assert left == [watchdog.UPDATE] and done["applied"] == []   # pip never runs inside the worker
+    assert selfupdate.handed_over() == "99.0.0"
+    assert selfupdate.handed_over() == ""                 # once
+
+
+def test_an_old_hand_over_is_ignored(work):
+    selfupdate.hand_over("1.4.0")
+    st = selfupdate._state()
+    st["hand_over"]["at"] -= 7200
+    selfupdate._save(st)
+    assert selfupdate.handed_over() == ""
+
+
+def test_what_counts_as_reelsift():
+    yes = (["python.exe", "-m", "reelsift", "compress"], [r"C:\R\Scripts\reelsift.exe", "review"],
+           ["/v/bin/python3", "/v/bin/reelsift", "worker"], ["pythonw.exe", "-m", "reelsift.cli", "x"])
+    no = (["python.exe", "-m", "pip", "install", "reelsift"], ["python", "tests/test_reelsift_things.py"],
+          ["notepad.exe", "reelsift.toml"])
+    assert all(selfupdate._is_reelsift(c) for c in yes)
+    assert not any(selfupdate._is_reelsift(c) for c in no)
+
+
+def test_others_are_stopped_and_started_again_as_they_were(work, tmp_path):
+    import sys
+    import psutil
+    mark = f"rs-test-{os.getpid()}-{time.time_ns()}"        # never touches a real Reelsift on this computer
+    script = tmp_path / "reelsift"
+    script.write_text("import time\ntime.sleep(120)\n")
+    not_ours = tmp_path / "not-ours"
+    not_ours.write_text("import time\ntime.sleep(120)\n")
+    sleeper = [sys.executable, str(script), "compress", mark]
+    status = [sys.executable, str(script), "worker", "status", mark]
+    other = [sys.executable, str(not_ours), "reelsift", mark]
+    ps = [subprocess.Popen(c, cwd=str(tmp_path)) for c in (sleeper, status, other)]
+    try:
+        time.sleep(0.5)
+        saved = selfupdate.stop_others_here(mark=mark)
+        for p in ps[:2]:
+            assert p.wait(timeout=30) is not None          # both Reelsift programs were stopped
+        assert ps[2].poll() is None                       # a program that isn't Reelsift is left alone
+        assert [s["cmd"] for s in saved] == [sleeper]     # `worker status` isn't started again
+        assert os.path.samefile(saved[0]["cwd"], str(tmp_path))
+        selfupdate.start_again(saved)
+        time.sleep(0.5)
+        again = [p for p in psutil.process_iter(["cmdline"]) if (p.info["cmdline"] or [])[-2:] == ["compress", mark]]
+        assert len(again) == 1
+        again[0].kill()
+    finally:
+        for p in ps:
+            if p.poll() is None:
+                p.kill()
+
+
+def test_off_windows_nothing_is_stopped(work):
+    assert selfupdate.stop_others() == [] or selfupdate.WINDOWS

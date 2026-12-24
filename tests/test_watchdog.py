@@ -216,3 +216,29 @@ def test_no_console_is_passed_on_as_nowhere(setup, monkeypatch):  # noqa: F811
     monkeypatch.setattr(sys, "stdout", None)
     assert dog([0]).run() == 0
     assert seen["stdout"] == watchdog.subprocess.DEVNULL
+
+
+def test_an_update_handed_over_is_installed_with_the_others_stopped(setup, monkeypatch):  # noqa: F811
+    from reelsift import selfupdate
+    setup(files=())
+    selfupdate.hand_over("1.9.0")
+    steps = []
+    monkeypatch.setattr(selfupdate, "stop_others", lambda: steps.append("stop") or [{"cmd": ["reelsift", "compress"]}])
+    monkeypatch.setattr(selfupdate, "apply", lambda v: steps.append(("apply", v)) or True)
+    monkeypatch.setattr(selfupdate, "start_again", lambda saved: steps.append(("start", len(saved))))
+    assert dog([watchdog.UPDATE]).run() == watchdog.RESTART    # main() then starts everything on 1.9.0
+    assert steps == ["stop", ("apply", "1.9.0"), ("start", 1)]
+
+
+def test_a_failed_handed_over_update_starts_everything_again(setup, monkeypatch):  # noqa: F811
+    from reelsift import selfupdate
+    hub = setup(files=())
+    selfupdate.hand_over("1.9.0")
+    steps = []
+    monkeypatch.setattr(selfupdate, "stop_others", lambda: [{"cmd": ["reelsift", "compress"]}])
+    monkeypatch.setattr(selfupdate, "apply", lambda v: steps.append(v) and False)
+    monkeypatch.setattr(selfupdate, "start_again", lambda saved: steps.append("started again"))
+    assert dog([watchdog.UPDATE, 0]).run() == 0                # the worker runs again on the old version
+    assert steps == ["1.9.0", "started again"]
+    assert int(open(wpath("runs")).read()) == 2
+    assert not hub.reports                                     # not a crash

@@ -254,8 +254,9 @@ def iso6709(s):
     return (float(m.group(1)), float(m.group(2))) if m else (None, None)
 
 
-def video_meta(path):
-    c = av.open(path)
+def video_meta(path, options=None, timeout=None):
+    """Open a video (a file, or a web address with FFmpeg `options` such as headers) and read its details."""
+    c = av.open(path, options=options or {}, timeout=timeout) if options or timeout else av.open(path)
     try:
         tags = dict(c.metadata); vs = next(iter(c.streams.video), None); as_ = next(iter(c.streams.audio), None)
         m = {"duration": (c.duration / 1e6) if c.duration else None, "bitrate": c.bit_rate}
@@ -293,7 +294,7 @@ def video_meta(path):
         c.close(); raise
 
 
-def video_frames(c, vs, duration, n):
+def video_frames(c, vs, duration, n, on_frame=None):
     out = []
     if vs is None:
         return out
@@ -306,7 +307,10 @@ def video_frames(c, vs, duration, n):
                 rgb = fr.to_ndarray(format="rgb24")
                 if max(rgb.shape[:2]) > 1280:
                     s = 1280 / max(rgb.shape[:2]); rgb = cv2.resize(rgb, (int(rgb.shape[1] * s), int(rgb.shape[0] * s)), interpolation=cv2.INTER_AREA)
-                out.append((float(fr.pts * tb) if fr.pts is not None else t, rgb)); break
+                out.append((float(fr.pts * tb) if fr.pts is not None else t, rgb))
+                if on_frame:
+                    on_frame()
+                break
         except Exception:
             continue
     return out

@@ -172,11 +172,56 @@ def can_update() -> bool:
     return install_kind() == "pip"
 
 
-def _pip(version: str) -> subprocess.CompletedProcess:
+def console_python() -> str:
+    """The Python to run pip with. The worker started at sign-in runs under pythonw.exe (no console), and pip writes
+    the `reelsift` launcher for whichever Python runs it: under pythonw.exe every `reelsift ...` typed in a terminal
+    afterwards printed nothing. So pip always runs under python.exe."""
+    exe = sys.executable
+    if WINDOWS and os.path.basename(exe).lower() == "pythonw.exe":
+        console = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.exists(console):
+            return console
+    return exe
+
+
+def _pip(version: str, *extra: str) -> subprocess.CompletedProcess:
     src = f"reelsift{extras()} @ https://github.com/{REPO}/archive/refs/tags/v{version}.zip"
-    return subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                           "--upgrade", src], capture_output=True, text=True, timeout=PIP_TIMEOUT,
+    return subprocess.run([console_python(), "-m", "pip", "install", "-q", "--disable-pip-version-check",
+                           "--upgrade", *extra, src], capture_output=True, text=True, timeout=PIP_TIMEOUT,
                           creationflags=NO_WINDOW)
+
+
+def launcher_needs_repair() -> bool:
+    """True when the `reelsift` launcher was written for pythonw.exe (by an update run from the worker before
+    1.3.6): then commands typed in a terminal print nothing."""
+    if not WINDOWS:
+        return False
+    exe = os.path.join(_scripts_dir(), "reelsift.exe")
+    try:
+        with open(exe, "rb") as f:
+            return b"pythonw.exe" in f.read().lower()
+    except OSError:
+        return False
+
+
+def repair_launcher() -> bool:
+    """Write the launcher again for python.exe (the same version, nothing else changes). True when it was repaired."""
+    if not launcher_needs_repair() or install_kind() != "pip":
+        return False
+    say("the reelsift command was set up for the no-console Python (commands printed nothing): repairing it")
+    moved = _move_exes_aside()
+    try:
+        r = _pip(__version__, "--force-reinstall", "--no-deps")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _exes_back(moved)
+        say(f"couldn't repair the reelsift command ({type(e).__name__}: {e}); trying again next start")
+        return False
+    _exes_back(moved)
+    if r.returncode or launcher_needs_repair():
+        say(f"couldn't repair the reelsift command: {_pip_error(r.stderr) or r.returncode}; trying again next start")
+        return False
+    say("the reelsift command works in a terminal again")
+    return True
 
 
 def _runs(version: str, worker: bool = True) -> bool:

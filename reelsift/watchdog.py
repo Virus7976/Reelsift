@@ -22,6 +22,7 @@ import faulthandler
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -33,6 +34,7 @@ from .util import NO_WINDOW, WINDOWS, log, wpath
 
 RESTART = 75                # "start me again" (restart, or an update installed new code)
 FATAL = 78                  # "don't start me again": nothing will change by trying
+STALLED = 76                # the watchdog stopped a stuck worker (counted like a crash: started again after a wait)
 ENV = "REELSIFT_WATCHED"    # set for the worker the watchdog starts
 WAITS = (10, 60, 300, 900, 1800)
 GIVE_UP_AFTER = 5           # crashes within WINDOW
@@ -43,6 +45,9 @@ OUTBOX_DAYS = 14
 TEXT_MAX = 150_000
 LOG_LINES = 400
 PARK_BEAT = 120             # how often a stopped watchdog checks in with the hub
+STALL_SEC = 1800            # the worker's progress mark hasn't moved this long: it's stuck, start it again
+WATCH_POLL = 30             # how often the watchdog looks at that mark
+PROGRESS = "progress"       # the mark: a file the worker touches whenever real work happens (worker.alive)
 
 
 def say(*a):
@@ -169,9 +174,33 @@ def child_setup() -> None:
 
 
 def mark_reported() -> None:
+    mark_reported_for(os.getpid())
+
+
+def mark_reported_for(pid: int) -> None:
     try:
-        open(wpath(f"reported-{os.getpid()}"), "w").close()
+        open(wpath(f"reported-{pid}"), "w").close()
     except OSError:
+        pass
+
+
+def kill_tree(p: subprocess.Popen) -> None:
+    """Stop the worker and whatever it started (ffmpeg), so nothing is left holding files or the graphics card."""
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=30,
+                           creationflags=NO_WINDOW)
+        else:
+            os.killpg(p.pid, 9)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
         pass
 
 
@@ -236,7 +265,8 @@ class Watchdog:
         except OSError:
             pass
         env = {**os.environ, ENV: "1"}
-        kw = {"creationflags": NO_WINDOW} if WINDOWS else {}
+        # its own process group off Windows, so a stuck worker can be stopped together with its ffmpeg (kill_tree)
+        kw = {"creationflags": NO_WINDOW} if WINDOWS else {"start_new_session": True}
         # Without a console (Windows, started in the background) the worker must not inherit our missing one:
         # printing to it fails with "Invalid argument". Give it nowhere instead; worker.log has everything.
         out = None if console_ok() else subprocess.DEVNULL
@@ -279,7 +309,7 @@ class Watchdog:
                 return 0
             started = self.clock()
             p = self.start()
-            code = p.wait()
+            code = self.wait_child(p, started)
             ran = self.clock() - started
             if code == 0:
                 return 0
@@ -292,9 +322,44 @@ class Watchdog:
             if self.give_up():
                 return "parked"
             wait = self.waits[min(self.streak - 1, len(self.waits) - 1)]
-            say(f"watchdog: the worker stopped unexpectedly (exit code {code}); starting it again in {wait} s")
+            if code == STALLED:
+                say(f"watchdog: starting the worker again in {wait} s")
+            else:
+                say(f"watchdog: the worker stopped unexpectedly (exit code {code}); starting it again in {wait} s")
             if not self.wait_before_next(wait):
                 return 0
+
+    def wait_child(self, p: subprocess.Popen, started: float) -> int:
+        """The worker's exit code. A worker whose progress mark stops moving is stuck (a hung download or ffmpeg, a
+        frozen library): its stacks are already in faults.log (it arms that itself), so report it, stop it and
+        everything it started, and hand back an exit code like a crash's."""
+        while True:
+            try:
+                return p.wait(timeout=WATCH_POLL)
+            except subprocess.TimeoutExpired:
+                pass
+            except KeyboardInterrupt:       # Ctrl+C reaches only us (the worker has its own group): pass it on
+                if not WINDOWS:
+                    try:
+                        os.killpg(p.pid, signal.SIGINT)
+                        p.wait(timeout=60)
+                    except (OSError, subprocess.TimeoutExpired):
+                        kill_tree(p)
+                raise
+            try:
+                last = max(started, os.path.getmtime(wpath(PROGRESS)))
+            except OSError:
+                last = started
+            idle = self.clock() - last
+            if idle < STALL_SEC:
+                continue
+            say(f"watchdog: the worker has made no progress for {idle / 60:.0f} minutes: stopping it and starting "
+                "it again")
+            write_report("stalled", f"the worker was stuck (no progress for {idle / 60:.0f} minutes): started again",
+                         logs_text())
+            mark_reported_for(p.pid)
+            kill_tree(p)
+            return STALLED
 
     def crashed(self, pid: int, code: int, ran: float) -> None:
         now = self.clock()

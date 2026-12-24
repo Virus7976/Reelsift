@@ -30,6 +30,15 @@ jobs:
             echo "android=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # The version is the same in pyproject.toml, reelsift/__init__.py and the app, with release notes for it: the
+  # release workflow checks the same, so a tag can't fail afterwards for a version left behind. Seconds.
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/version.py check
+
   python:
     strategy:
       fail-fast: false

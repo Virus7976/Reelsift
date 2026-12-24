@@ -40,6 +40,13 @@ shared list of what is planned, what is being done, and by whom. Keep it current
 - On a pull request, the macOS job (`python-macos`) is only for information: merge without waiting for it. A
   merge runs the full set on `main`, macOS included; if that's red on macOS, open a bug before the next release.
 
+## Releasing
+
+- The version lives in four places (pyproject.toml, reelsift/__init__.py, the app's versionName and versionCode).
+  Set them in the pull request with `python scripts/version.py bump X.Y.Z`, never by hand, and write the release
+  notes it starts in `docs/releases/vX.Y.Z.md`. The `versions` check fails a pull request where they differ.
+- Push the release tag only with the owner's OK, on `main` after the merge: `git tag -a vX.Y.Z -m "Reelsift X.Y.Z"`.
+
 ## Never
 
 - Never put personal data in this repo, an issue or a pull request: no family names, home network

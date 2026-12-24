@@ -35,12 +35,8 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check the description and versions
-        run: |
-          V="${TAG#v}"
-          test -s "docs/releases/${TAG}.md" || { echo "Missing docs/releases/${TAG}.md"; exit 1; }
-          grep -q "^version = \"${V}\"" pyproject.toml || { echo "pyproject.toml version does not match the tag"; exit 1; }
-          grep -q "__version__ = \"${V}\"" reelsift/__init__.py || { echo "reelsift/__init__.py version does not match the tag"; exit 1; }
-          grep -q "versionName = \"${V}\"" android/app/build.gradle.kts || { echo "versionName does not match the tag"; exit 1; }
+        # the same check pull requests run (scripts/version.py), plus: the tag is that version
+        run: python3 scripts/version.py check "$TAG"
 
       - uses: actions/setup-python@v5
         with:

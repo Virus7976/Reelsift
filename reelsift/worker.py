@@ -122,11 +122,16 @@ def load_key() -> dict:
         return {}
 
 
+_KEY_LOCK = threading.Lock()
+
+
 def save_key(d: dict) -> None:
-    tmp = key_file() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2)
-    os.replace(tmp, key_file())
+    # the heartbeat thread and the loop can both save: one at a time, each with its own temporary file
+    with _KEY_LOCK:
+        tmp = f"{key_file()}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, key_file())
     try:
         os.chmod(key_file(), 0o600)
     except OSError:

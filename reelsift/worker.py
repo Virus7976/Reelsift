@@ -51,7 +51,7 @@ IDLE_AFTER = 10             # this many failures in a row: idle, and only try ev
 IDLE_WAIT = 600
 BUSY_WAIT_MAX = 120         # the longest one "busy, come back in N seconds" from the hub is obeyed for
 BUSY_GIVE_UP = 900          # after this long of "busy" answers to one request, treat it as a problem
-STREAM_OVER = 1024 ** 3     # videos bigger than this are read straight from the hub (only the frames needed), not downloaded
+STREAM_OVER = 100 * 1024 ** 2   # videos bigger than this are read straight from the hub (only the frames needed), not downloaded
 FILE_MAX_SEC = 1800         # downloading one file to look at (photo or video) may take this long; then it's given up
 MARK_EVERY = 20             # the progress mark is written at most this often
 

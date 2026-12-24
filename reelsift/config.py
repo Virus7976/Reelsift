@@ -217,6 +217,11 @@ def sources() -> list[str]:
     """Your sources, plus the device import folder once something has been imported."""
     c = cfg()
     out = list(c["library"]["sources"])
+    try:                                # folders picked on the page's Folders page
+        from .app import chosen
+        out += [f for f in chosen()["folders"] if expand(f) not in [expand(s) for s in out]]
+    except Exception:  # noqa: BLE001 - no work folder yet
+        pass
     imp = expand(c["devices"]["import_to"])
     if c["devices"]["scan_imports"] and os.path.isdir(imp) and imp not in [expand(s) for s in out]:
         out.append(imp)

@@ -177,3 +177,19 @@ def test_switched_off_in_settings(setup, monkeypatch):
                           "worker": {"encoders": ["libx265"], "analyse": False}})
     monkeypatch.undo()
     assert worker.analyse_caps() is None
+
+
+def test_the_hub_turns_reelsifts_page_on_and_sees_it(setup, monkeypatch):
+    from reelsift import app
+    hub = setup()
+    done = []
+    monkeypatch.setattr(app.Keeper, "command", lambda self, do: done.append(do) or f"did {do}")
+    monkeypatch.setattr(app.Keeper, "status", lambda self: {"page": {"running": True, "url": "http://pc:8770/?k=x"}})
+    hub.command = {"id": 41, "do": "page_on"}
+    w = worker.Worker()
+    w.heartbeat()
+    assert done == ["page_on"]                               # right away, not after a job
+    assert hub.heartbeats[-1]["caps"]["app"]["page"]["running"]
+    w.heartbeat()
+    assert done == ["page_on"]                               # once per command
+    assert hub.heartbeats[-1]["done_command"] == 41

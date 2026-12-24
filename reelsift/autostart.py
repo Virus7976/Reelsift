@@ -13,7 +13,9 @@ from .util import MAC, WINDOWS
 
 NAME = "reelsift-compress"
 WHAT = {"compress": ("reelsift-compress", "compress the videos you chose to keep", "Compression"),
-        "worker": ("reelsift-worker", "encode videos for the media hub", "The hub worker")}
+        "worker": ("reelsift-worker", "encode videos for the media hub", "The hub worker"),
+        "web": ("reelsift-web", "keep Reelsift's page running", "Reelsift's page")}
+ARGS = {"web": ["web", "--serve"]}
 
 
 def _cmd(what: str = "compress") -> list[str]:
@@ -23,7 +25,7 @@ def _cmd(what: str = "compress") -> list[str]:
     cmd = [exe, "-m", "reelsift"]
     if config.path():
         cmd += ["--config", config.path()]
-    return cmd + [what]
+    return cmd + ARGS.get(what, [what])
 
 
 def _paths(what: str = "compress") -> str:
@@ -80,3 +82,36 @@ def disable(what: str = "compress") -> None:
     if os.path.exists(p):
         os.remove(p)
     print(f"{label} no longer starts by itself.")
+
+
+def menu_shortcut(on: bool = True) -> str:
+    """A "Reelsift" entry in the Start menu (Windows) or the applications menu (Linux) that opens the page."""
+    exe = sys.executable
+    if WINDOWS and exe.lower().endswith("python.exe") and os.path.exists(exe[:-10] + "pythonw.exe"):
+        exe = exe[:-10] + "pythonw.exe"
+    args = ["-m", "reelsift"] + (["--config", config.path()] if config.path() else []) + ["web"]
+    if WINDOWS:
+        p = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Reelsift.lnk")
+        if not on:
+            if os.path.exists(p):
+                os.remove(p)
+            return p
+        arg_line = " ".join(f'"{a}"' if " " in a else a for a in args).replace("'", "''")
+        q = lambda x: x.replace("'", "''")  # noqa: E731
+        ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{q(p)}');$s.TargetPath='{q(exe)}';"
+              f"$s.Arguments='{arg_line}';$s.Description='Open Reelsift';$s.Save()")
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False, creationflags=0x08000000)
+    elif MAC:
+        return ""                       # macOS: open http://127.0.0.1:8770 (an app bundle comes later)
+    else:
+        p = os.path.expanduser("~/.local/share/applications/reelsift.desktop")
+        if not on:
+            if os.path.exists(p):
+                os.remove(p)
+            return p
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Reelsift\nComment=Open Reelsift\n"
+                    f"Exec={exe} {' '.join(args)}\nTerminal=false\nCategories=AudioVideo;Video;\n")
+    print(f"Shortcut {'added' if on else 'removed'}: {p}")
+    return p

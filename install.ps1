@@ -105,8 +105,11 @@ $env:Path = "$env:Path;$bin"
 Write-Host ""
 & "$bin\reelsift.exe" doctor
 Write-Host ""
-Write-Host "  Next, in a new terminal:" -ForegroundColor White
-Write-Host "    reelsift init `"D:\Videos`" `"D:\Photos`"     (the folders to sort)"
-Write-Host "    reelsift scan"
-Write-Host "    reelsift review --phone"
+# 5. Reelsift's page: a Start-menu shortcut, started at sign-in, and opened now. Folders and the scan are picked there.
+Step "Reelsift's page"
+& "$bin\reelsift.exe" web install
+& "$bin\reelsift.exe" web
+Write-Host ""
+Write-Host "  Reelsift is open in your browser: pick your folders there and press Scan." -ForegroundColor White
+Write-Host "  Later, open it from the Start menu: Reelsift."
 Write-Host ""

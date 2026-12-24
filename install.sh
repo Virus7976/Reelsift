@@ -56,4 +56,7 @@ case ":$PATH:" in *":$BIN:"*) ;; *) say "add $BIN to your PATH (e.g. in ~/.zshrc
 
 echo
 "$HOME_DIR/bin/reelsift" doctor || true
-printf '\n  \033[1mNext:\033[0m\n    reelsift init ~/Movies ~/Pictures     (the folders to sort)\n    reelsift scan\n    reelsift review --phone\n\n'
+step "Reelsift's page"
+"$HOME_DIR/bin/reelsift" web install || true
+"$HOME_DIR/bin/reelsift" web || true
+printf '\n  \033[1mReelsift is open in your browser:\033[0m pick your folders there and press Scan.\n  Later: open Reelsift from your applications menu, or http://127.0.0.1:8770\n\n'

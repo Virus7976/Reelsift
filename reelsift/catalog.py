@@ -143,7 +143,8 @@ def write_retry(con, sql, rows, tries=30):
 
 
 # ---------------------------------------------------------------- scan
-def walk(root: str, skip: set[str], errors: list[int]):
+def walk(root: str, skip: set[str], errors: list[int], skip_paths: set[str] = frozenset()):
+    """skip: folder names left out anywhere; skip_paths: whole folders left out (normcased, as app.skipped)."""
     stack = [root]
     while stack:
         d = stack.pop()
@@ -160,7 +161,7 @@ def walk(root: str, skip: set[str], errors: list[int]):
                     if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
                         continue
                     if e.is_dir(follow_symlinks=False):
-                        if e.name.lower() not in skip:
+                        if e.name.lower() not in skip and not (skip_paths and os.path.normcase(e.path) in skip_paths):
                             stack.append(e.path)
                     else:
                         yield e.path, st.st_size, st.st_mtime, e.name
@@ -178,6 +179,8 @@ def scan(side: str = "src") -> None:
             raise SystemExit("No sources set. Add folders to [library] sources in reelsift.toml (reelsift init), or import a device: reelsift import")
         return
     skip = {s.lower() for s in cfg()["scan"]["skip_dirs"]}
+    from .app import chosen
+    skip_paths = {os.path.normcase(os.path.abspath(p)).rstrip("\\/") for p in chosen()["skip"]} if side == "src" else set()
     con = db()
     for root in roots:
         if not os.path.exists(root):
@@ -190,7 +193,7 @@ def scan(side: str = "src") -> None:
                    quick = CASE WHEN files.size=excluded.size AND files.mtime=excluded.mtime THEN files.quick ELSE NULL END,
                    sha256= CASE WHEN files.size=excluded.size AND files.mtime=excluded.mtime THEN files.sha256 ELSE NULL END,
                    size=excluded.size, mtime=excluded.mtime"""
-        for p, sz, mt, nm in walk(root, skip, errors):
+        for p, sz, mt, nm in walk(root, skip, errors, skip_paths):
             batch.append((p, side, root, sz, round(mt, 2), os.path.splitext(nm)[1].lower(), nm, sid)); n += 1
             if len(batch) >= 20000:
                 con.executemany(sql, batch); con.commit(); batch.clear()

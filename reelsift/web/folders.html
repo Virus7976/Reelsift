@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reelsift · Folders</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#e3e6eb;--acc:#2e7d32;--warn:#e8892b}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e6e9ee;--mute:#9aa3af;--line:#2c323b;--acc:#4caf50}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 8px}a{color:var(--acc)}.mute{color:var(--mute)}.small{font-size:13px}
+main{max-width:1000px;margin:0 auto;padding:14px 14px 80px}
+.p{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=search]{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;min-width:0;flex:1 1 220px}
+button{font:inherit;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer;color:#fff;background:var(--acc)}
+button.g{background:none;color:var(--ink);border:1px solid var(--line);font-weight:500;padding:5px 10px}
+button:disabled{opacity:.5;cursor:default}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+li .path{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+.size{white-space:nowrap;font-size:13px;color:var(--mute);min-width:150px;text-align:right}
+.size b{color:var(--ink);font-weight:600}
+.bar{height:4px;background:var(--line);border-radius:2px;flex-basis:100%;margin-top:-2px}
+.bar i{display:block;height:4px;border-radius:2px;background:var(--acc)}
+.tag{display:inline-block;border-radius:12px;padding:1px 9px;font-size:12px;border:1px solid var(--line);background:var(--bg)}
+.tag.off{border-color:var(--warn);color:var(--warn)}
+.warn{color:var(--warn)}
+#found{max-height:60vh;overflow:auto}
+</style></head><body>
+<header>
+  <h1>Folders</h1>
+  <span class="small mute">What Reelsift looks at on this computer</span>
+  <a class="small" href="/desktop">Review</a>
+</header>
+<main>
+  <section class="p" id="mine"></section>
+  <section class="p" id="scan"></section>
+  <section class="p">
+    <h2>Find folders on this computer</h2>
+    <p class="small mute" id="drives"></p>
+    <div class="row">
+      <input type="search" id="q" placeholder="Find a folder…" autocomplete="off">
+      <button class="g" id="sort"></button>
+      <button class="g" id="recount">Count sizes again</button>
+    </div>
+    <p class="small mute" id="counting"></p>
+    <ul id="found"></ul>
+  </section>
+</main>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
+const size=n=>{if(n==null)return'';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1000&&i<4){n/=1000;i++}return (n>=100||i==0?Math.round(n):n.toFixed(1))+' '+u[i]};
+const ago=t=>{if(!t)return'';const s=Date.now()/1000-t;return s<90?'just now':s<5400?Math.round(s/60)+' minutes ago':s<129600?Math.round(s/3600)+' hours ago':Math.round(s/86400)+' days ago'};
+let D={tree:[],folders:[],skip:[],toml:[],drives:[]}, sortBy='size', S=null, askedCount=false;
+
+async function load(){
+  D=await (await fetch('/api/folders')).json();
+  if(!D.at && !D.counting && !askedCount){askedCount=true; await post('/api/folders/refresh'); D.counting=true;}
+  drawMine(); drawFound();
+  if(D.counting) setTimeout(load,4000);
+}
+function inside(p,f){const a=p.toLowerCase().replace(/[\\/]+$/,''),b=f.toLowerCase().replace(/[\\/]+$/,'');return a===b||a.startsWith(b+'/')||a.startsWith(b+'\\')}
+function sizeOf(p){const r=(D.tree||[]).find(x=>x[0].toLowerCase()===p.toLowerCase());return r?r:null}
+function drawMine(){
+  const all=[...D.toml.map(f=>({f,toml:1})),...D.folders.map(f=>({f}))];
+  const tot=D.folders.reduce((a,f)=>{const r=sizeOf(f);return a+(r?r[2]:0)},0);
+  $('#mine').innerHTML=`<h2>Your folders</h2>`+(all.length?`<ul>${all.map(x=>{const r=sizeOf(x.f);return `<li><span class="path">${esc(x.f)}</span>
+     <span class="size">${r?`<b>${size(r[2])}</b> video`:''}</span>
+     ${x.toml?'<span class="tag" title="Set in reelsift.toml">settings file</span>':`<button class="g" onclick="drop('folder','${esc(x.f).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Remove</button>`}</li>`}).join('')}
+     ${D.skip.map(f=>`<li><span class="tag off">left out</span><span class="path">${esc(f)}</span>
+     <button class="g" onclick="drop('skip','${esc(f).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Put back</button></li>`).join('')}</ul>
+     <p class="small mute">${tot?`About ${size(tot)} of video in the folders you added. `:''}Add folders below; "Leave out" skips a folder inside one you added.</p>`
+    :`<p class="mute">No folders yet. Find the ones with your footage below. The biggest folders are at the top, which is usually where it is.</p>`);
+}
+function drawFound(){
+  const q=$('#q').value.trim().toLowerCase().split(/[\s\\/]+/).filter(Boolean);
+  $('#sort').textContent=sortBy==='size'?'Sort by name':'Sort by size';
+  $('#drives').innerHTML=(D.drives||[]).map(d=>`<b>${esc(d.name)}</b> ${size((d.total||0)-(d.free||0))} used, ${size(d.free)} free`).join(' · ');
+  $('#counting').innerHTML=D.counting?'Counting folder sizes… (a few minutes on a big drive; the list fills in when it\'s done)':(D.at?`Sizes from ${ago(D.at)}.`:'');
+  let rows=(D.tree||[]).filter(r=>q.every(w=>r[0].toLowerCase().includes(w)));
+  rows.sort(sortBy==='size'?(a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]):(a,b)=>a[0].localeCompare(b[0]));
+  rows=rows.slice(0,200);
+  const top=rows.reduce((m,r)=>Math.max(m,r[1]),1);
+  $('#found').innerHTML=rows.length?rows.map(r=>{const mine=D.folders.some(f=>inside(r[0],f)), out=D.skip.some(f=>inside(r[0],f));
+    const p=esc(r[0]).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+    return `<li><span class="path">${esc(r[0])}</span><span class="size"><b>${size(r[1])}</b>${r[2]?` · ${size(r[2])} video`:''}</span>
+      ${out?'<span class="tag off">left out</span>':mine?'<span class="tag">added</span>':`<button class="g" onclick="add('folder','${p}')">Add</button>`}
+      ${mine&&!out&&!D.folders.some(f=>f.toLowerCase()===r[0].toLowerCase())?`<button class="g" onclick="add('skip','${p}')">Leave out</button>`:''}
+      <span class="bar"><i style="width:${Math.max(1,Math.round(100*r[1]/top))}%"></i></span></li>`}).join('')
+    :`<li class="mute">${D.counting?'':(q.length?'No folder matches.':'No folders found yet.')}</li>`;
+}
+async function save(folders,skip){const r=await post('/api/folders',{folders,skip}); D.folders=r.folders; D.skip=r.skip; drawMine(); drawFound(); drawScan();}
+function add(kind,p){ if(kind==='folder') save([...D.folders.filter(f=>!inside(f,p)),p],D.skip); else save(D.folders,[...D.skip,p]); }
+function drop(kind,p){ if(kind==='folder') save(D.folders.filter(f=>f!==p),D.skip.filter(s=>!inside(s,p))); else save(D.folders,D.skip.filter(s=>s!==p)); }
+
+async function scanState(){ S=await (await fetch('/api/scan')).json(); drawScan(); if(S.running) setTimeout(scanState,3000); }
+function drawScan(){
+  if(!S) return;
+  const any=D.folders.length||D.toml.length, r=S.result;
+  let h='<h2>Scan</h2>';
+  if(S.running) h+=`<p>Scanning… <span class="small mute">started ${ago(S.started)}</span></p><p class="small mute">${esc(S.line)}</p><button class="g" onclick="scanDo('stop')">Stop the scan</button>`;
+  else{
+    if(r&&r.ok) h+=`<p>Last scan finished ${ago(r.at)}. ${S.summary&&S.summary.groups!=null?'':''}<a href="/desktop">Review what it found</a></p>`;
+    else if(r&&r.stopped) h+=`<p class="mute">The last scan was stopped ${ago(r.at)}. Scanning again carries on where it left off.</p>`;
+    else if(r) h+=`<p class="warn">The last scan stopped with a problem: ${esc(r.error)}</p>`;
+    h+=`<p class="small mute">Reelsift reads the folders (it changes nothing), finds copies and similar takes, the good parts and who's in them. Then you review.</p>
+      <button onclick="scanDo('start')" ${any?'':'disabled'}>${r?'Scan again':'Scan now'}</button>${any?'':' <span class="small mute">Add a folder first.</span>'}`;
+  }
+  $('#scan').innerHTML=h;
+}
+async function scanDo(what){ await post('/api/scan',{do:what}); setTimeout(scanState,800); }
+
+$('#q').oninput=()=>drawFound();
+$('#sort').onclick=()=>{sortBy=sortBy==='size'?'name':'size'; drawFound();};
+$('#recount').onclick=async()=>{await post('/api/folders/refresh'); D.counting=true; drawFound(); setTimeout(load,3000);};
+load().then(scanState);
+</script>
+</body></html>

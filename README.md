@@ -159,6 +159,21 @@ The AI models (about 750 MB) download on the first scan that needs them, or ahea
 
 ## Quick start
 
+The installer opens Reelsift's page in your browser (later: **Reelsift** in the Start menu, or
+`http://127.0.0.1:8770`). Nothing to type:
+
+1. **Folders:** find the folders with your footage. Every folder shows its size and how much of it is video, biggest
+   first, so the project folders that fill your drives are at the top. **Add** them; **Leave out** skips a folder
+   inside one you added.
+2. **Scan:** press **Scan now**. It reads (never changes) the folders, finds copies and similar takes, the good parts
+   and who's in them. Stop it any time; scanning again carries on where it left off.
+3. **Review:** keep, trim or drop, on the computer or your phone.
+
+The page runs in the background, starts when you sign in, and needs no window open. On a computer that encodes for a
+media hub, the hub can turn the page and the scan on and off, and keeps them running.
+
+The same from a terminal, if you prefer:
+
 ```sh
 reelsift import                                # optional: copy a phone, SD card or drone in (never changes the device)
 reelsift init "D:/Videos" "D:/Phone backup"   # writes reelsift.toml in this folder: your settings
@@ -594,6 +609,7 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 
 | Command | What it does |
 |---|---|
+| `reelsift web` | Open Reelsift's page (starts it in the background if needed). `stop`; `install` adds the Start-menu shortcut and starts it at sign-in |
 | `reelsift init [folders…]` | Write a starter `reelsift.toml` (`--global` for `~/.config/reelsift/`) |
 | `reelsift import` | Copy phones, cards and drones in. `--list`, `--from DIR`, `--connect`/`--pair` for Wi-Fi |
 | `reelsift scan` | Index, look and sort. `--no-ai` for checksums and rules only |

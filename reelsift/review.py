@@ -26,6 +26,7 @@ import secrets
 import sqlite3
 import subprocess
 import threading
+import time
 import webbrowser
 from collections import Counter, defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +44,7 @@ LOCK = threading.Lock()
 KEEP_ACTIONS = ("keep", "trim", "best")
 PHONE_KEY: str | None = None
 DATA = None
+DATA_AT = [0.0]          # when DATA was loaded
 
 
 def db():
@@ -138,6 +140,8 @@ class Data:
         self.load()
 
     def load(self):
+        from .catalog import db as make_catalog
+        make_catalog().close()          # a PC that has never scanned: an empty catalog, so the page still opens
         con = db(); self.con = con; self.rcon = rdb()
         files = con.execute("""SELECT path, size, ext, sha256, bucket, kind, reason, mtime FROM files
                                WHERE side='src' AND present=1 AND (bucket IN ('keep','decide') OR reason LIKE 'Your choice%'
@@ -781,7 +785,7 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/api/hello":   # lets the phone app find this computer; says nothing about your files
             import platform
-            return self.send(200, {"app": "reelsift", "version": __version__, "name": platform.node()})
+            return self.send(200, {"app": "reelsift", "version": __version__, "name": platform.node(), "lan": bool(PHONE_KEY)})
         if not self.allowed(q):
             return self.send(403, b"Use the link shown on your computer.", "text/plain")
         ua = self.headers.get("User-Agent") or ""
@@ -789,6 +793,22 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path in ("/", "/m") and PHONE_KEY and q.get("k") == PHONE_KEY:
                 return self.page(u.path == "/m" or mobile_ua, cookie=True)
+            if u.path == "/" and not cfg_sources():
+                return self.send(302, b"", "text/plain", {"Location": "/folders"})     # first visit: pick folders
+            if u.path == "/folders":
+                with open(os.path.join(WEB, "folders.html"), "rb") as f:
+                    return self.send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/api/folders":
+                from . import app
+                t = app.tree()
+                return self.send(200, {"tree": t["folders"], "at": t["at"], "drives": t["drives"], "counting": t["counting"],
+                                       **app.chosen(), "toml": cfg()["library"]["sources"]})
+            if u.path == "/api/scan":
+                from . import app
+                st = app.scan_status()
+                if st["result"] and st["result"].get("ok") and st["result"].get("at", 0) > DATA_AT[0]:
+                    reload_data()           # the scan finished: show what it found
+                return self.send(200, {**st, "summary": summary()})
             if u.path in ("/", "/m", "/desktop"):
                 return self.page(u.path == "/m" or (u.path == "/" and mobile_ua))
             if u.path == "/clip":
@@ -895,7 +915,22 @@ class H(BaseHTTPRequestHandler):
                 from . import names
                 names.not_this(int(body["face"])); return self.send(200, {"ok": True})
             if u == "/api/reload":
-                DATA = Data(); GOOD_CACHE.clear(); REEL_CACHE.clear(); return self.send(200, summary())
+                reload_data(); return self.send(200, summary())
+            if u == "/api/folders":
+                from . import app
+                return self.send(200, app.save_chosen(body.get("folders") or [], body.get("skip") or []))
+            if u == "/api/folders/refresh":
+                from . import app
+                app.refresh_tree(); return self.send(200, {"ok": True})
+            if u == "/api/scan":
+                from . import app
+                if body.get("do") == "stop":
+                    app.stop_scan()
+                elif not cfg_sources():
+                    return self.send(400, {"error": "Add a folder first."})
+                else:
+                    app.start_scan()
+                return self.send(200, app.scan_status())
         except Exception as e:
             return self.send(500, {"error": f"{type(e).__name__}: {e}"})
         self.send(404, {})
@@ -929,18 +964,36 @@ def phone_key():
     return open(kp).read().strip()
 
 
-def serve(phone=False, open_browser=True, port=None):
+def cfg_sources():
+    from .config import sources
+    return sources()
+
+
+def reload_data():
+    global DATA
+    DATA = Data(); DATA_AT[0] = time.time(); GOOD_CACHE.clear(); REEL_CACHE.clear()
+
+
+def serve(phone=False, open_browser=True, port=None, lan=False, background=False):
+    """phone/lan: open to the home network too (with the phone key). background: started by `reelsift web` (no
+    console): records its pid so it can be stopped, and leaves quietly when a page is already running."""
     global DATA, PHONE_KEY
     port = int(port or cfg()["review"]["port"]); host = cfg()["review"]["host"]
+    if background:
+        from . import app
+        if app.page_answers():
+            print("Reelsift's page is already running."); return
+        app.page_started(bool(phone or lan))
     print("loading the catalog ...")
-    DATA = Data()
+    DATA = Data(); DATA_AT[0] = time.time()
     for _ in range(2):
         threading.Thread(target=_warm_worker, daemon=True).start()
     print(f"{len(DATA.groups):,} folders and {len(DATA.repeats):,} repeat sets to review.  http://127.0.0.1:{port}   (Ctrl+C to stop)")
-    if phone:
+    if phone or lan:
         PHONE_KEY = phone_key(); host = "0.0.0.0"
         print(f"\n  Phone (same Wi-Fi):  http://{lan_ip()}:{port}/?k={PHONE_KEY}")
         print(f"  Phone app: tap Find my computer, then enter the key  {PHONE_KEY}\n")
+    if phone:
         keep_awake(True)
     srv = ThreadingHTTPServer((host, port), H)
     if open_browser:

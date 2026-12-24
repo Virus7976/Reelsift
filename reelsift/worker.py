@@ -45,6 +45,7 @@ from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
 CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit, for a hub behind a tunnel)
 HEARTBEAT_SEC = 60
+APP_COMMANDS = ("page_on", "page_off", "scan_start", "scan_stop")      # Reelsift's page and scan, from the hub
 IDLE_POLL_SEC = 30
 PROGRESS_SEC = 15
 TROUBLE_MAX_WAIT = 300      # waits between tries grow to this while the hub keeps failing
@@ -438,6 +439,8 @@ class Worker:
         self.local_tree_wanted = False
         self.local_asks = []        # put back / empty, from the heartbeat's answer
         self.local_recovered = 0.0  # when the journal was last gone through
+        from .app import Keeper
+        self.keeper = Keeper(report=lambda kind, summary, text: watchdog.write_report(kind, summary, text))
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self) -> None:
@@ -448,6 +451,7 @@ class Worker:
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
+                                          "app": self.app_status(),
                                           **({"problem": self.problem} if self.problem else {})},
                                  **part, **({"batch": self.batch} if self.batch else {})},
                                 wait_busy=False)
@@ -462,11 +466,20 @@ class Worker:
                 self.local_asks = [a for a in r["local_asks"] if isinstance(a, dict) and a.get("do") in ("put_back", "empty")]
             self.awake.set_hub(r.get("keep_awake"))
             c = r.get("command")
-            if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update", "send_log") \
+            if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update", "send_log",
+                                                                                     *APP_COMMANDS) \
                     and c["id"] != selfupdate.done_command():
                 if c["do"] == "send_log":       # right away, even during a job: it doesn't disturb it
                     selfupdate.note_command(c["id"])
                     watchdog.write_report("log", "the log, as the hub asked", watchdog.logs_text())
+                elif c["do"] in APP_COMMANDS:   # Reelsift's page and scan: right away, they don't touch jobs
+                    selfupdate.note_command(c["id"])
+                    try:
+                        say(self.keeper.command(c["do"]) + " (the hub asked)")
+                    except Exception as e:  # noqa: BLE001 - reported, never stops the worker
+                        say(f"couldn't {c['do']}: {type(e).__name__}: {e}")
+                        watchdog.write_report("crash", f"Reelsift's {c['do']} failed: {type(e).__name__}: {e}",
+                                              watchdog.logs_text())
                 else:
                     self.command = c
             watchdog.send_outbox(self.hub)      # crash reports from before, until the hub confirms them
@@ -474,8 +487,18 @@ class Worker:
             self.stopping = True
             raise SystemExit("The hub doesn't know this computer any more (removed or disabled): enrol it again.")
 
+    def app_status(self) -> dict | None:
+        try:
+            return self.keeper.status()
+        except Exception as e:  # noqa: BLE001 - the heartbeat must still go
+            return {"error": f"{type(e).__name__}: {e}"}
+
     def heartbeats(self) -> None:
         while not self.stopping:
+            try:
+                self.keeper.tick()      # Reelsift's page and scan back the way the hub wants (crash, restart, power cut)
+            except Exception as e:  # noqa: BLE001
+                say(f"Reelsift's page or scan: {type(e).__name__}: {e}")
             try:
                 self.heartbeat()
             except SystemExit as e:

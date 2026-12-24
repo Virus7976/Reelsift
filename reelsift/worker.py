@@ -122,11 +122,16 @@ def load_key() -> dict:
         return {}
 
 
+_KEY_LOCK = threading.Lock()
+
+
 def save_key(d: dict) -> None:
-    tmp = key_file() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2)
-    os.replace(tmp, key_file())
+    # the heartbeat thread and the loop can both save: one at a time, each with its own temporary file
+    with _KEY_LOCK:
+        tmp = f"{key_file()}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, key_file())
     try:
         os.chmod(key_file(), 0o600)
     except OSError:
@@ -439,6 +444,8 @@ class Worker:
         self.local_tree_wanted = False
         self.local_asks = []        # put back / empty, from the heartbeat's answer
         self.local_recovered = 0.0  # when the journal was last gone through
+        self.lender = None          # serves originals to other workers (lend.py), started with the loop
+        self.lend_uploads = {}      # file id -> thread: originals the hub asked for (another worker couldn't reach us)
         from .app import Keeper
         self.keeper = Keeper(report=lambda kind, summary, text: watchdog.write_report(kind, summary, text))
 
@@ -452,6 +459,7 @@ class Worker:
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
                                           "app": self.app_status(),
+                                          **({"lend": self.lender.status()} if self.lender else {}),
                                           **({"problem": self.problem} if self.problem else {})},
                                  **part, **({"batch": self.batch} if self.batch else {})},
                                 wait_busy=False)
@@ -464,6 +472,8 @@ class Worker:
                 self.local_tree_wanted = True
             if isinstance(r.get("local_asks"), list) and r["local_asks"]:
                 self.local_asks = [a for a in r["local_asks"] if isinstance(a, dict) and a.get("do") in ("put_back", "empty")]
+            if isinstance(r.get("lend_uploads"), list):
+                self.start_lend_uploads(r["lend_uploads"])
             self.awake.set_hub(r.get("keep_awake"))
             c = r.get("command")
             if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update", "send_log",
@@ -524,6 +534,11 @@ class Worker:
                              "`reelsift doctor` checks the install.")
         say(f"worker started ({version()}); encoders here: {', '.join(self.encoders) or 'none'}; "
             f"looks at photos: {'yes (' + self.analyse['device'] + ')' if self.analyse else 'no'}; hub: {self.hub.url}")
+        if self.lender is None and cfg()["worker"].get("lend", True):
+            from .lend import Lender
+            self.lender = Lender(self.hub.token, say)
+            if not self.lender.start():
+                pass                            # status() tells the hub why; jobs still run
         self.heartbeat()
         if not self.beating:
             self.beating = True
@@ -568,6 +583,8 @@ class Worker:
                     self.own().scan(job, drives())
                 elif job and job.get("kind") == "local_encode":
                     self.do_local(job)
+                elif job and job.get("kind") == "dest_encode":
+                    self.do_dest(job)
                 elif job:
                     self.do_job(job)
             except SystemExit:
@@ -763,40 +780,130 @@ class Worker:
 
     # ---- download (resumes after a dropped connection)
     def download(self, job, dst) -> None:
-        jid, size = job["job_id"], job["src_size"]
+        self.fetch_url(self.hub.url + job["source"], {"Authorization": "Bearer " + self.hub.token}, job["src_size"],
+                       dst, job["job_id"])
+
+    def fetch_url(self, url, headers, size, dst, jid, progress_url=None, tries_max=20, connect_timeout=120) -> None:
+        """Download `size` bytes to dst, resuming after a dropped connection. 404/410: Cancelled. 503: waits as
+        asked (the hub is busy, or still fetching the file), without counting as a try."""
         have = os.path.getsize(dst) if os.path.exists(dst) else 0
         last = 0.0
         tries = 0
         while have < size:
             if self.stopping:
                 raise RuntimeError("stopping")
-            req = urllib.request.Request(self.hub.url + job["source"], headers={
-                "Authorization": "Bearer " + self.hub.token, "User-Agent": version(), "Range": f"bytes={have}-"})
+            req = urllib.request.Request(url, headers={**headers, "User-Agent": version(), "Range": f"bytes={have}-"})
             try:
-                with urllib.request.urlopen(req, timeout=120, context=tls()) as r, open(dst, "ab") as f:
+                with urllib.request.urlopen(req, timeout=connect_timeout,
+                                            context=tls() if url.startswith("https") else None) as r, \
+                        open(dst, "ab") as f:
                     if have and r.status != 206:
                         f.truncate(0); have = 0
                     for b in iter(lambda: r.read(1024 ** 2), b""):
                         f.write(b); have += len(b)
                         alive()
                         if time.time() - last > PROGRESS_SEC:
-                            self.progress(jid, 0, "download"); last = time.time()
+                            self.progress(jid, 0, "download", url=progress_url); last = time.time()
                         if self.stopping:
                             raise RuntimeError("stopping")
             except urllib.error.HTTPError as e:
                 if e.code in (404, 410):
                     raise Cancelled() from e
-                if e.code == 503:                  # the hub is busy: wait as it asks, doesn't count as a try
+                if e.code == 503:                  # busy, or not there yet: wait as it asks, doesn't count as a try
+                    self.progress(jid, 0, "download (waiting)", url=progress_url)
                     time.sleep(busy_wait(e.headers)); continue
                 raise
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 tries += 1
-                if tries > 20:
+                if tries > tries_max:
                     raise
                 say(f"download interrupted ({e}); going on from {have / 1e6:.0f} MB")
                 time.sleep(min(60, 5 * tries))
         if have != size:
             raise RuntimeError(f"downloaded {have} bytes, expected {size}")
+
+    # ---- helping a full PC: its original from that PC (or through the hub), the result to the hub (N9b)
+    def do_dest(self, job: dict) -> None:
+        jid = job["job_id"]
+        d = scratch()
+        own = bool(job.get("local"))                    # this computer's own file: read straight from its disk
+        src = job["path"] if own else os.path.join(d, f"D{jid}-in{job['ext_in']}")
+        out = os.path.join(d, f"D{jid}-out{job['ext']}")
+        say(f"helping job {jid}: {os.path.basename(job['path'].replace(chr(92), '/'))} "
+            f"({'here' if own else job.get('from', 'another computer')}, {job.get('reason', '')}) with {job['encoder']}")
+        self.awake.work_started()
+        t0 = time.time()
+        try:
+            if own:
+                from .lend import still_same
+                ok, why = still_same({"path": src, "size": job["size"], "mtime": job["mtime"]})
+                if not ok:
+                    self.hub.call("POST", job["fail"], {"error": why, "changed": True}); return
+            else:
+                self.fetch_original(job, src)
+            _rm_quiet(out)
+            self.encode(job, src, out)
+            body = self.own().checks(job, src, out)
+            size = self.upload(job, out, extra={"checks": body})
+            say(f"helping job {jid}: done, {job['size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
+        except Cancelled:
+            say(f"helping job {jid}: the hub took it back")
+        except Exception as e:  # noqa: BLE001 - tell the hub; another computer does it
+            msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
+            say(f"helping job {jid}: failed: {msg}")
+            self.hub.call("POST", job["fail"], {"error": msg[:400]})
+        finally:
+            self.awake.work_ended()
+            _rm_quiet(out)
+            if not own:
+                _rm_quiet(src)
+
+    def fetch_original(self, job: dict, dst: str) -> None:
+        """Straight from the other computer if it can be reached; otherwise the hub has it uploaded and we fetch it
+        from there."""
+        jid = job["job_id"]
+        direct = job.get("direct") or {}
+        if direct.get("url"):
+            try:
+                self.fetch_url(direct["url"], {}, job["size"], dst, jid, job.get("progress"), tries_max=3,
+                               connect_timeout=15)
+                return
+            except Cancelled:
+                raise                               # 410: the file changed or is gone there
+            except Exception as e:  # noqa: BLE001 - can't reach it: through the hub instead
+                say(f"helping job {jid}: can't fetch it from {job.get('from', 'the other computer')} directly ({e}); "
+                    "through the hub instead")
+        if not job.get("relay"):
+            raise RuntimeError("the other computer can't be reached")
+        code, _ = self.hub.call("POST", job["relay"] + "/want", {})
+        if code not in (200, 202):
+            raise RuntimeError(f"the hub can't fetch it ({code})")
+        self.fetch_url(self.hub.url + job["relay"], {"Authorization": "Bearer " + self.hub.token}, job["size"], dst,
+                       jid, job.get("progress"))
+
+    def start_lend_uploads(self, asks: list) -> None:
+        """The hub asked for some of this computer's originals (another worker couldn't reach this one)."""
+        for a in asks:
+            if not isinstance(a, dict) or not isinstance(a.get("id"), int) or not a.get("url") or not a.get("path"):
+                continue
+            t = self.lend_uploads.get(a["id"])
+            if t and t.is_alive():
+                continue
+            t = threading.Thread(target=self.lend_upload, args=(a,), daemon=True)
+            self.lend_uploads[a["id"]] = t
+            t.start()
+
+    def lend_upload(self, a: dict) -> None:
+        from .lend import still_same
+        ok, why = still_same(a)
+        if not ok:
+            self.hub.call("POST", a["url"] + "/gone", {"error": why}); return
+        try:
+            self.upload({"job_id": a["id"], "result": a["url"], "complete": a["url"] + "/done",
+                         "progress": a["url"] + "/progress"}, a["path"])
+            say(f"sent an original to the hub for another computer ({a['size'] / 1e6:.0f} MB)")
+        except Exception as e:  # noqa: BLE001 - the hub asks again
+            say(f"couldn't send an original to the hub: {type(e).__name__}: {e}")
 
     # ---- encode (low priority, frozen while a game runs)
     def encode(self, job, src, out) -> None:
@@ -896,7 +1003,7 @@ class Worker:
             raise RuntimeError("ffmpeg failed: " + " | ".join(errs[-3:])[:300])
 
     # ---- upload in pieces (resumes from what the hub already has)
-    def upload(self, job, path) -> int:
+    def upload(self, job, path, extra: dict | None = None) -> int:
         jid = job["job_id"]
         size = os.path.getsize(path)
         sha = hashlib.sha256()
@@ -930,10 +1037,10 @@ class Worker:
                     raise Cancelled()
                 else:
                     raise RuntimeError(f"upload refused ({code}): {r}")
-                self.progress(jid, 99, "upload")
+                self.progress(jid, 99, "upload", url=job.get("progress"))
                 alive()
-        code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/complete", {"size": size, "sha256": sha.hexdigest()},
-                                timeout=600)
+        code, r = self.hub.call("POST", job.get("complete") or f"/api/v1/worker/jobs/{jid}/complete",
+                                {"size": size, "sha256": sha.hexdigest(), **(extra or {})}, timeout=600)
         if code != 200:
             raise RuntimeError(f"the hub refused the result: {(r or {}).get('error')}")
         return size
@@ -1158,6 +1265,13 @@ def switch(what: str, on: bool) -> None:
            ("local_files", True): "The hub may shrink videos in folders picked for this computer (after approval).",
            ("local_files", False): "The hub won't read or change files on this computer (what it already started is "
                                    "finished safely)."}[(what, on)])
+
+
+def _rm_quiet(p) -> None:
+    try:
+        os.remove(p)
+    except OSError:
+        pass
 
 
 def _remove(p) -> None:

@@ -135,6 +135,8 @@ DEFAULTS: dict = {
         "auto_update": True,       # install the Reelsift version the hub asks for (from GitHub releases), between jobs
         "local_files": True,       # let the hub shrink videos in folders picked for this computer on its hub page
                                    # (after its owner approves the list); also `reelsift worker local on | off`
+        "lend": True,              # serve an original to another worker on the home network when the hub signed a
+                                   # ticket for it (page port + 1), so they can help compress a full PC
     },
     "people": {
         # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.

@@ -1,7 +1,8 @@
 """Keeping a worker's computer awake while it has hub work (and for a while after, if the hub says so).
 
 The hub sends `keep_awake` with each heartbeat answer: {"on": true, "after_min": 30} means stay awake while working
-and for 30 minutes after the last job, so the next batch can arrive; {"on": false} lets the computer sleep even in
+and for 30 minutes after the last job, so the next batch can arrive; {"on": true, "always": true} keeps it awake
+whenever the worker runs, work or not (1.3.6); {"on": false} lets the computer sleep even in
 the middle of a job. An older hub sends nothing: then the computer is kept awake during each job, as before.
 
 Never on battery power, never the screen, and nothing is left holding the computer awake after the worker ends:
@@ -119,7 +120,7 @@ class KeepAwake:
                 after = max(0, min(24 * 60, int(v.get("after_min") or 0)))
             except (TypeError, ValueError):
                 after = 0
-            self.hub = {"on": v["on"], "after_min": after}
+            self.hub = {"on": v["on"], "after_min": after, "always": v.get("always") is True}
 
     def work_started(self) -> None:
         with self._lock:
@@ -147,7 +148,8 @@ class KeepAwake:
         if h is not None and not h["on"]:
             return OFF
         after = h["after_min"] * 60 if h else 0
-        if not (self.working or (after and self.clock() - self.last_work < after)):
+        always = bool(h and h.get("always"))     # "always on": awake whenever the worker runs, work or not
+        if not (always or self.working or (after and self.clock() - self.last_work < after)):
             return IDLE
         if self.battery():
             return BATTERY

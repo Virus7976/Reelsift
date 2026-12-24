@@ -13,8 +13,8 @@ android {
         applicationId = "app.reelsift"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.3.5"
+        versionCode = 13
+        versionName = "1.3.6"
         // Where the app looks for its own updates (GitHub releases with a Reelsift-vX.Y.Z.apk).
         buildConfigField("String", "UPDATE_REPO", "\"Virus7976/Reelsift\"")
     }

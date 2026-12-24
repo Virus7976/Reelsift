@@ -21,6 +21,7 @@ job, download, progress, upload in pieces, complete or fail. Settings: [worker] 
 """
 from __future__ import annotations
 
+import faulthandler
 import hashlib
 import http.client
 import json
@@ -50,6 +51,38 @@ IDLE_AFTER = 10             # this many failures in a row: idle, and only try ev
 IDLE_WAIT = 600
 BUSY_WAIT_MAX = 120         # the longest one "busy, come back in N seconds" from the hub is obeyed for
 BUSY_GIVE_UP = 900          # after this long of "busy" answers to one request, treat it as a problem
+STREAM_OVER = 1024 ** 3     # videos bigger than this are read straight from the hub (only the frames needed), not downloaded
+FILE_MAX_SEC = 1800         # downloading one file to look at (photo or video) may take this long; then it's given up
+MARK_EVERY = 20             # the progress mark is written at most this often
+
+
+class TooLong(Exception):
+    """One file took longer than FILE_MAX_SEC: reported to the hub as failed, and on to the next."""
+
+
+_mark = {"at": 0.0, "faults": None}
+
+
+def alive(force: bool = False) -> None:
+    """Real work just happened (bytes moved, a frame encoded, a result sent, an idle check with the hub). The
+    watchdog starts a worker again when this mark stops moving for watchdog.STALL_SEC, and just before that, the
+    stacks of every thread go to faults.log, so the log says where it was stuck. Only the worker's own work calls
+    this: never the heartbeat thread, which would keep a stuck worker looking alive."""
+    now = time.time()
+    if not force and now - _mark["at"] < MARK_EVERY:
+        return
+    _mark["at"] = now
+    try:
+        with open(wpath(watchdog.PROGRESS), "w", encoding="utf-8") as f:
+            f.write(f"{now:.0f}\n")
+    except OSError:
+        pass
+    try:
+        if _mark["faults"] is None:
+            _mark["faults"] = open(wpath("faults.log"), "a")   # noqa: SIM115 - stays open for faulthandler
+        faulthandler.dump_traceback_later(max(60, watchdog.STALL_SEC - 120), exit=False, file=_mark["faults"])
+    except (OSError, ValueError, RuntimeError):
+        pass
 
 
 def busy_wait(headers, body=None) -> float:
@@ -358,6 +391,8 @@ class Worker:
         self.errors = 0             # hub problems in a row
         self.problem = ""           # the latest one, sent with the heartbeat until the hub answers again
         self.beating = False
+        self.batch = None           # the analysis batch in hand: the heartbeat names it, so the hub keeps it ours
+        self.batch_gone = None      # a batch the hub says it has taken back (the heartbeat's answer)
         self.awake = keepawake.KeepAwake(allowed_here=bool(cfg()["compress"]["keep_awake"]))
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
@@ -367,9 +402,12 @@ class Worker:
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, self.analyse), "awake": self.awake.status,
-                                          **({"problem": self.problem} if self.problem else {})}},
+                                          **({"problem": self.problem} if self.problem else {})},
+                                 **({"batch": self.batch} if self.batch else {})},
                                 wait_busy=False)
         if code == 200 and isinstance(r, dict):
+            if r.get("batch_gone") and r.get("batch_gone") == self.batch:
+                self.batch_gone = self.batch    # do_batch and fetch stop at their next step
             self.want = r.get("reelsift")
             self.awake.set_hub(r.get("keep_awake"))
             c = r.get("command")
@@ -424,6 +462,7 @@ class Worker:
 
     def loop(self, once=False) -> None:
         while not self.stopping:
+            alive()
             if os.path.exists(wpath("STOP")):
                 _remove(wpath("STOP"))      # done with it: the next start (or sign-in) must not stop again
                 say("STOP found - stopping"); break
@@ -497,6 +536,7 @@ class Worker:
 
     def pause(self, seconds: float) -> None:
         for _ in range(int(seconds)):
+            alive()                         # waiting on purpose is not being stuck
             if self.stopping or self.command or os.path.exists(wpath("STOP")) or os.path.exists(wpath("RESTART")):
                 break
             time.sleep(1)
@@ -584,6 +624,7 @@ class Worker:
                         f.truncate(0); have = 0
                     for b in iter(lambda: r.read(1024 ** 2), b""):
                         f.write(b); have += len(b)
+                        alive()
                         if time.time() - last > PROGRESS_SEC:
                             self.progress(jid, 0, "download"); last = time.time()
                         if self.stopping:
@@ -636,6 +677,7 @@ class Worker:
 
         def read_progress():
             for line in p.stdout:
+                alive()
                 if line.startswith("out_time_us=") and dur:
                     try:
                         pct[0] = min(99.0, int(line.split("=", 1)[1]) / 1e6 / dur * 100)
@@ -654,6 +696,8 @@ class Worker:
                     clear_since = clear_since or time.time()
                     if time.time() - clear_since >= after:
                         ps.resume(); paused = False; say(f"job {jid}: game closed - encoding again")
+                if paused:
+                    alive()                 # held for a game on purpose: not stuck
                 if time.time() - last > PROGRESS_SEC:
                     try:
                         self.progress(jid, pct[0], "paused (game)" if paused else "encode")
@@ -713,6 +757,7 @@ class Worker:
                 else:
                     raise RuntimeError(f"upload refused ({code}): {r}")
                 self.progress(jid, 99, "upload")
+                alive()
         code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/complete", {"size": size, "sha256": sha.hexdigest()},
                                 timeout=600)
         if code != 200:
@@ -724,6 +769,7 @@ class Worker:
     def do_batch(self, job: dict) -> None:
         jid, files = job["job_id"], job["files"]
         say(f"batch {jid}: looking at {len(files)} {'file' if len(files) == 1 else 'files'}")
+        self.batch, self.batch_gone = jid, None
         self.awake.work_started()
         t0, done, nfaces = time.time(), 0, 0
         try:
@@ -732,12 +778,20 @@ class Worker:
             for f in files:
                 if self.stopping or state()[0] != "available":
                     break                    # the rest goes back to the hub (a game started, editing, stopping)
+                if self.batch_gone == jid:
+                    raise Cancelled()
                 path = os.path.join(scratch(), f"a{jid}-{f['id']}{os.path.splitext(f['name'])[1]}")
                 try:
                     body = {"file_id": f["id"]}
                     try:
-                        body["sha256"] = self.fetch(job["file"].format(file_id=f["id"]), path)
-                        body.update(self.analyser.look(path, f["kind"], int(job.get("thumb_px") or 384)))
+                        url = job["file"].format(file_id=f["id"])
+                        if f["kind"] == "video" and int(f.get("size") or 0) > STREAM_OVER:
+                            # a big video: only the frames it needs, read from the hub (a few MB, not the whole file)
+                            body.update(self.analyser.look(self.hub.url + url, "video", int(job.get("thumb_px") or 384),
+                                                           options=self.stream_options()))
+                        else:
+                            body["sha256"] = self.fetch(url, path, jid, time.time() + FILE_MAX_SEC)
+                            body.update(self.analyser.look(path, f["kind"], int(job.get("thumb_px") or 384)))
                         nfaces += len(body["faces"])
                     except Cancelled:
                         raise
@@ -750,7 +804,10 @@ class Worker:
                         raise HubDown((r or {}).get("error") or f"the hub answered {code}")
                     if code != 200:
                         say(f"batch {jid}: the hub refused {f['name']} ({code}): {r}")
+                    if "error" in body:
+                        say(f"batch {jid}: {f['name']}: {body['error']}")
                     done += 1
+                    alive(force=True)
                 finally:
                     try:
                         os.remove(path)
@@ -767,12 +824,24 @@ class Worker:
             say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
         finally:
             self.awake.work_ended()
+            self.batch = None
         self.hub.call("POST", job["done"])
 
-    def fetch(self, path_on_hub, dst) -> str:
-        """Download one file (photos are small: no resume, just a few tries). Returns its SHA-256."""
+    def stream_options(self) -> dict:
+        """FFmpeg's options for reading a video from the hub: this worker's key, a time limit on every read, and
+        reconnecting (also when the hub says it's busy) rather than failing."""
+        return {"headers": f"Authorization: Bearer {self.hub.token}\r\nUser-Agent: {version()}\r\n",
+                "rw_timeout": "60000000", "reconnect": "1", "reconnect_on_network_error": "1",
+                "reconnect_on_http_error": "503,502,504", "reconnect_delay_max": "30"}
+
+    def fetch(self, path_on_hub, dst, jid=None, deadline=None) -> str:
+        """Download one file to look at (no resume, just a few tries). Returns its SHA-256. Stops when the hub
+        takes the batch back, and gives up (TooLong) past `deadline`: a huge or endless file must never hold this
+        computer for hours."""
         tries = busy = 0
         while True:
+            if deadline and time.time() > deadline:
+                raise TooLong(f"downloading it took over {FILE_MAX_SEC // 60} minutes: given up")
             sha = hashlib.sha256()
             req = urllib.request.Request(self.hub.url + path_on_hub, headers={
                 "Authorization": "Bearer " + self.hub.token, "User-Agent": version()})
@@ -780,8 +849,13 @@ class Worker:
                 with urllib.request.urlopen(req, timeout=120, context=tls()) as r, open(dst, "wb") as f:
                     for b in iter(lambda: r.read(1024 ** 2), b""):
                         f.write(b); sha.update(b)
+                        alive()
                         if self.stopping:
                             raise RuntimeError("stopping")
+                        if jid is not None and self.batch_gone == jid:
+                            raise Cancelled()
+                        if deadline and time.time() > deadline:
+                            raise TooLong(f"downloading it took over {FILE_MAX_SEC // 60} minutes: given up")
                 return sha.hexdigest()
             except urllib.error.HTTPError as e:
                 if e.code == 404:
@@ -818,13 +892,15 @@ class Analyser:
         self.clip = media.Clip()
         self.faces = media.Faces()
 
-    def look(self, path, kind, thumb_px) -> dict:
+    def look(self, path, kind, thumb_px, options=None) -> dict:
+        """Faces, CLIP and a thumbnail for one file: a path, or (a video only) a web address with FFmpeg `options`."""
         import base64
         m = self.m
         if kind == "video":
-            c, vs, meta = m.video_meta(path)
+            c, vs, meta = m.video_meta(path, options, timeout=(30, 60) if options else None)
             try:
-                frames = m.video_frames(c, vs, meta.get("duration") or 0, m.n_samples(meta.get("duration")))
+                frames = m.video_frames(c, vs, meta.get("duration") or 0, m.n_samples(meta.get("duration")),
+                                        on_frame=alive)
             finally:
                 c.close()
             if not frames:
@@ -969,6 +1045,10 @@ def main(once=False) -> None:
         raise SystemExit("ffmpeg is needed: https://ffmpeg.org/download.html (or: winget install ffmpeg)")
     from .compress import SingleInstance
     selfupdate.clean_old_exes()
+    try:
+        selfupdate.repair_launcher()        # after an update from 1.3.5 or older, `reelsift` printed nothing
+    except Exception as e:  # noqa: BLE001 - never stop the worker over this
+        say(f"couldn't check the reelsift command: {type(e).__name__}: {e}")
     selfupdate.forget_old_failures()
     lock = SingleInstance("worker")
     if not lock.acquire():

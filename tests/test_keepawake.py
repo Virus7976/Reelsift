@@ -82,7 +82,7 @@ def test_a_refusal_is_reported_and_bad_hub_values_are_ignored():
     k.set_hub({"on": "yes"}); k.set_hub("on"); k.set_hub(None)
     assert k.hub is None
     k.set_hub({"on": True, "after_min": 10 ** 9})
-    assert k.hub == {"on": True, "after_min": 24 * 60}
+    assert k.hub == {"on": True, "after_min": 24 * 60, "always": False}
 
 
 def test_the_thread_holds_and_lets_go_by_itself():
@@ -110,3 +110,17 @@ def test_the_linux_helper_ends_when_it_is_let_go():
     with pytest.raises(OSError):
         os.kill(pid, 0)                      # gone
     assert not h.held
+
+
+def test_always_on_keeps_awake_with_no_work_at_all():
+    k, t = make(hub={"on": True, "after_min": 1440, "always": True})
+    assert k.check() == ka.KEPT and k.holder.held             # before any job
+    t[0] += 3 * 86400
+    assert k.check() == ka.KEPT                                # days later, still nothing to do
+    k.set_hub({"on": True, "after_min": 0})                    # changed back on the hub
+    assert k.check() == ka.IDLE and not k.holder.held
+
+
+def test_always_on_still_never_on_battery():
+    k, t = make(battery=True, hub={"on": True, "after_min": 1440, "always": True})
+    assert k.check() == ka.BATTERY and not k.holder.held

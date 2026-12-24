@@ -36,18 +36,17 @@ def test_folders_picked_on_the_page_are_scanned_and_left_out_ones_are_not(work):
     assert names == ["a.mp4"]
 
 
-def test_folder_sizes_for_the_page(work):
+def test_folder_sizes_for_the_page(work, monkeypatch):
     (work / "big" / "deep").mkdir(parents=True)
     (work / "big" / "deep" / "v.mov").write_bytes(b"1" * 5000)
+    (work / "big" / "deep" / "p.JPG").write_bytes(b"1" * 10)
     (work / "big" / "notes.txt").write_bytes(b"1" * 100)
     (work / "small").mkdir()
-    app.drives = lambda: [{"name": str(work), "free": 1, "total": 2}]
-    try:
-        app.build_tree()
-    finally:
-        del app.drives
-    t = {os.path.relpath(p, work): (n, v) for p, n, v in app.tree()["folders"]}
-    assert t["big"] == (5100, 5000) and t[os.path.join("big", "deep")] == (5000, 5000) and t["small"] == (0, 0)
+    monkeypatch.setattr(app, "drives", lambda: [{"name": str(work), "free": 1, "total": 2}])
+    app.build_tree()
+    t = {os.path.relpath(r[0], work): tuple(r[1:]) for r in app.tree()["folders"]}
+    assert t["big"] == (5110, 5000, 1, 1)                        # bytes, video bytes, videos, photos
+    assert t[os.path.join("big", "deep")] == (5010, 5000, 1, 1) and t["small"] == (0, 0, 0, 0)
 
 
 class Fake:

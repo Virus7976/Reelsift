@@ -180,14 +180,16 @@ def _hide(path: str) -> None:
 # ---------- the folder list ----------
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mts", ".m2ts", ".mpg", ".mpeg", ".wmv", ".3gp", ".webm",
               ".flv", ".ts", ".vob", ".lrv", ".insv", ".360"}
+PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".bmp", ".gif", ".dng", ".cr2",
+              ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".srw", ".avif"}
 
 
 def folder_tree(drives: list[dict], skip_paths=(), alive=None) -> tuple[list[str], list[list[int]]]:
-    """Folders on these drives, TREE_DEPTH deep, for the picker on the hub, and each one's size: [bytes of
-    everything under it, bytes of videos under it], counted all the way down. System and hidden folders are left
+    """Folders on these drives, TREE_DEPTH deep, and each one's size: [bytes of everything under it, bytes of videos
+    under it, number of videos, number of photos], counted all the way down. System and hidden folders are left
     out (and not counted). More than TREE_MAX folders: the biggest are kept."""
     skip = {os.path.normcase(os.path.abspath(p)) for p in skip_paths if p}
-    found = []                                  # [path, depth, total, video]
+    found = []                                  # [path, depth, total, video, n videos, n photos]
     for d in drives:
         root = root_of(d["name"])
         # depth-first, children before their parent's sizes are known: (path, depth, index in found or -1, entered)
@@ -198,22 +200,26 @@ def folder_tree(drives: list[dict], skip_paths=(), alive=None) -> tuple[list[str
             if entered:                         # all of its children are counted: add it to its parent
                 if idx >= 0 and parents.get(idx, -1) >= 0:
                     p = parents[idx]
-                    found[p][2] += found[idx][2]
-                    found[p][3] += found[idx][3]
+                    for i in (2, 3, 4, 5):
+                        found[p][i] += found[idx][i]
                 continue
             stack.append((path, depth, idx, True))
             try:
                 entries = list(os.scandir(path))
             except OSError:
                 continue
-            files_total = files_video = 0
+            files_total = files_video = n_video = n_photo = 0
             for e in entries:
                 try:
                     if e.is_file(follow_symlinks=False):
                         n = e.stat(follow_symlinks=False).st_size
                         files_total += n
-                        if os.path.splitext(e.name)[1].lower() in VIDEO_EXTS:
+                        ext = os.path.splitext(e.name)[1].lower()
+                        if ext in VIDEO_EXTS:
                             files_video += n
+                            n_video += 1
+                        elif ext in PHOTO_EXTS:
+                            n_photo += 1
                         continue
                     if not e.is_dir(follow_symlinks=False) or e.is_symlink() or _junction(e):
                         continue
@@ -224,20 +230,22 @@ def folder_tree(drives: list[dict], skip_paths=(), alive=None) -> tuple[list[str
                     continue
                 if os.path.normcase(e.path) in skip:
                     continue
-                found.append([e.path, depth + 1, 0, 0])
+                found.append([e.path, depth + 1, 0, 0, 0, 0])
                 child = len(found) - 1
                 parents[child] = idx
                 stack.append((e.path, depth + 1, child, False))
             if idx >= 0:
                 found[idx][2] += files_total
                 found[idx][3] += files_video
+                found[idx][4] += n_video
+                found[idx][5] += n_photo
             if alive and len(found) % 2000 == 0:
                 alive()
     shown = [f for f in found if f[1] <= TREE_DEPTH]
     if len(shown) > TREE_MAX:
         shown = sorted(shown, key=lambda f: -f[2])[:TREE_MAX]
     shown.sort(key=lambda f: f[0].lower())
-    return [f[0] for f in shown], [[f[2], f[3]] for f in shown]
+    return [f[0] for f in shown], [f[2:6] for f in shown]
 
 
 def _junction(e) -> bool:

@@ -102,7 +102,7 @@ def build_tree() -> None:
         ds = drives()
         folders, sizes = folder_tree(ds, skip_paths=[wpath("")])
         _write(TREE, {"at": time.time(), "drives": ds,
-                      "folders": [[f, s[0], s[1]] for f, s in zip(folders, sizes)]})
+                      "folders": [[f, *s] for f, s in zip(folders, sizes)]})
     finally:
         _tree_busy.clear()
         _tree_lock.release()
@@ -113,7 +113,7 @@ def refresh_tree() -> None:
 
 
 def tree() -> dict:
-    """{"at", "drives", "folders": [[path, bytes, video bytes]], "counting"}."""
+    """{"at", "drives", "folders": [[path, bytes, video bytes, videos, photos]], "counting"}."""
     t = _read(TREE, {})
     return {"at": t.get("at"), "drives": t.get("drives") or [], "folders": t.get("folders") or [],
             "counting": _tree_busy.is_set()}

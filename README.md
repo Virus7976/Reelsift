@@ -162,8 +162,8 @@ The AI models (about 750 MB) download on the first scan that needs them, or ahea
 The installer opens Reelsift's page in your browser (later: **Reelsift** in the Start menu, or
 `http://127.0.0.1:8770`). Nothing to type:
 
-1. **Folders:** find the folders with your footage. Every folder shows its size and how much of it is video, biggest
-   first, so the project folders that fill your drives are at the top. **Add** them; **Leave out** skips a folder
+1. **Folders:** find the folders with your footage. Every folder shows its size, how much of it is video and how many
+   videos and photos it holds, biggest first, so the project folders that fill your drives are at the top. **Add** them; **Leave out** skips a folder
    inside one you added.
 2. **Scan:** press **Scan now**. It reads (never changes) the folders, finds copies and similar takes, the good parts
    and who's in them. Stop it any time; scanning again carries on where it left off.

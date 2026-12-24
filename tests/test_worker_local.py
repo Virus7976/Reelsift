@@ -150,7 +150,7 @@ def test_folder_list_and_the_look(pc):
     tree = pc.hub.trees[-1]
     assert str(pc.D / "Videos" / "2024") in tree
     assert not any(".hidden" in f or "_media_holding" in f for f in tree)
-    assert len(pc.hub.sizes) == len(tree) and all(t >= v >= 0 for t, v in pc.hub.sizes)   # [all, videos] bytes
+    assert len(pc.hub.sizes) == len(tree) and all(t >= v >= 0 and nv >= 0 and np_ >= 0 for t, v, nv, np_ in pc.hub.sizes)
     make_video(pc.D / "Videos" / "old" / "skip.mp4", seconds=1)
     (pc.D / "Videos" / "2024" / "broken.mov").write_bytes(b"not a video")
     (pc.D / "Videos" / "2024" / "notes.txt").write_text("x")

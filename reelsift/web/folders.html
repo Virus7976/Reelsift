@@ -50,6 +50,8 @@ li .path{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
 const size=n=>{if(n==null)return'';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1000&&i<4){n/=1000;i++}return (n>=100||i==0?Math.round(n):n.toFixed(1))+' '+u[i]};
+const num=n=>Number(n||0).toLocaleString();
+const counts=r=>[r[3]?`${num(r[3])} video${r[3]==1?'':'s'}`:'',r[4]?`${num(r[4])} photo${r[4]==1?'':'s'}`:''].filter(Boolean).join(' · ')||'no videos or photos';
 const ago=t=>{if(!t)return'';const s=Date.now()/1000-t;return s<90?'just now':s<5400?Math.round(s/60)+' minutes ago':s<129600?Math.round(s/3600)+' hours ago':Math.round(s/86400)+' days ago'};
 let D={tree:[],folders:[],skip:[],toml:[],drives:[]}, sortBy='size', S=null, askedCount=false;
 
@@ -65,7 +67,7 @@ function drawMine(){
   const all=[...D.toml.map(f=>({f,toml:1})),...D.folders.map(f=>({f}))];
   const tot=D.folders.reduce((a,f)=>{const r=sizeOf(f);return a+(r?r[2]:0)},0);
   $('#mine').innerHTML=`<h2>Your folders</h2>`+(all.length?`<ul>${all.map(x=>{const r=sizeOf(x.f);return `<li><span class="path">${esc(x.f)}</span>
-     <span class="size">${r?`<b>${size(r[2])}</b> video`:''}</span>
+     <span class="size">${r?`<b>${size(r[2])}</b> video<br>${counts(r)}`:''}</span>
      ${x.toml?'<span class="tag" title="Set in reelsift.toml">settings file</span>':`<button class="g" onclick="drop('folder','${esc(x.f).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Remove</button>`}</li>`}).join('')}
      ${D.skip.map(f=>`<li><span class="tag off">left out</span><span class="path">${esc(f)}</span>
      <button class="g" onclick="drop('skip','${esc(f).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Put back</button></li>`).join('')}</ul>
@@ -74,16 +76,16 @@ function drawMine(){
 }
 function drawFound(){
   const q=$('#q').value.trim().toLowerCase().split(/[\s\\/]+/).filter(Boolean);
-  $('#sort').textContent=sortBy==='size'?'Sort by name':'Sort by size';
+  $('#sort').textContent={size:'Sort by most videos',videos:'Sort by name',name:'Sort by size'}[sortBy];
   $('#drives').innerHTML=(D.drives||[]).map(d=>`<b>${esc(d.name)}</b> ${size((d.total||0)-(d.free||0))} used, ${size(d.free)} free`).join(' · ');
   $('#counting').innerHTML=D.counting?'Counting folder sizes… (a few minutes on a big drive; the list fills in when it\'s done)':(D.at?`Sizes from ${ago(D.at)}.`:'');
   let rows=(D.tree||[]).filter(r=>q.every(w=>r[0].toLowerCase().includes(w)));
-  rows.sort(sortBy==='size'?(a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]):(a,b)=>a[0].localeCompare(b[0]));
+  rows.sort(sortBy==='videos'?(a,b)=>(b[3]||0)-(a[3]||0)||b[1]-a[1]:sortBy==='size'?(a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]):(a,b)=>a[0].localeCompare(b[0]));
   rows=rows.slice(0,200);
   const top=rows.reduce((m,r)=>Math.max(m,r[1]),1);
   $('#found').innerHTML=rows.length?rows.map(r=>{const mine=D.folders.some(f=>inside(r[0],f)), out=D.skip.some(f=>inside(r[0],f));
     const p=esc(r[0]).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
-    return `<li><span class="path">${esc(r[0])}</span><span class="size"><b>${size(r[1])}</b>${r[2]?` · ${size(r[2])} video`:''}</span>
+    return `<li><span class="path">${esc(r[0])}</span><span class="size"><b>${size(r[1])}</b>${r[2]?` · ${size(r[2])} video`:''}<br>${counts(r)}</span>
       ${out?'<span class="tag off">left out</span>':mine?'<span class="tag">added</span>':`<button class="g" onclick="add('folder','${p}')">Add</button>`}
       ${mine&&!out&&!D.folders.some(f=>f.toLowerCase()===r[0].toLowerCase())?`<button class="g" onclick="add('skip','${p}')">Leave out</button>`:''}
       <span class="bar"><i style="width:${Math.max(1,Math.round(100*r[1]/top))}%"></i></span></li>`}).join('')
@@ -111,7 +113,7 @@ function drawScan(){
 async function scanDo(what){ await post('/api/scan',{do:what}); setTimeout(scanState,800); }
 
 $('#q').oninput=()=>drawFound();
-$('#sort').onclick=()=>{sortBy=sortBy==='size'?'name':'size'; drawFound();};
+$('#sort').onclick=()=>{sortBy={size:'videos',videos:'name',name:'size'}[sortBy]; drawFound();};
 $('#recount').onclick=async()=>{await post('/api/folders/refresh'); D.counting=true; drawFound(); setTimeout(load,3000);};
 load().then(scanState);
 </script>

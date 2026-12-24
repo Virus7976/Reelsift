@@ -54,3 +54,64 @@ def test_release_leaves_another_process_lock_alone(work):
         f.write(str(os.getpid() + 999999))
     SingleInstance("worker").release()
     assert os.path.exists(path)
+
+
+def _try_lock(work, hold=0.0):
+    return subprocess.Popen([sys.executable, "-c",
+                             "import sys, time; from reelsift import config; from reelsift.compress import SingleInstance;"
+                             f"config.set_for_tests({{'library': {{'workdir': {str(work / 'work')!r}}}}});"
+                             f"ok = SingleInstance('worker').acquire(); time.sleep({hold} if ok else 0);"
+                             "sys.exit(0 if ok else 3)"])
+
+
+def test_many_started_at_once_only_one_runs(work):
+    procs = [_try_lock(work, hold=3) for _ in range(8)]                 # autostart, the service, a hand-typed one...
+    codes = [p.wait(60) for p in procs]
+    assert codes.count(0) == 1 and codes.count(3) == 7
+
+
+def test_the_lock_holds_without_psutil(work, monkeypatch):
+    import builtins
+    real = builtins.__import__
+    monkeypatch.setattr(builtins, "__import__",
+                        lambda n, *a, **k: (_ for _ in ()).throw(ImportError(n)) if n == "psutil" else real(n, *a, **k))
+    first = SingleInstance("worker")
+    assert first.acquire()
+    p = _try_lock(work)
+    assert p.wait(60) == 3
+    first.release()
+
+
+def test_a_crash_leaves_no_lock_behind(work):
+    p = subprocess.Popen([sys.executable, "-c",
+                          "import os, time; from reelsift import config; from reelsift.compress import SingleInstance;"
+                          f"config.set_for_tests({{'library': {{'workdir': {str(work / 'work')!r}}}}});"
+                          "assert SingleInstance('worker').acquire(); print('held', flush=True); time.sleep(60)"],
+                         stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "held"
+    assert _try_lock(work).wait(60) == 3
+    p.kill(); p.wait(30)                                                 # killed, lock file still there
+    assert SingleInstance("worker").acquire()                            # the operating system let go of the lock
+    SingleInstance("worker").release()
+
+
+def test_a_restart_hands_over(work):
+    first = SingleInstance("worker")
+    assert first.acquire()
+    assert first.acquire()                                               # asking again in the same process is fine
+    p = subprocess.Popen([sys.executable, "-c",
+                          "import sys; from reelsift import config; from reelsift.compress import SingleInstance;"
+                          f"config.set_for_tests({{'library': {{'workdir': {str(work / 'work')!r}}}}});"
+                          "sys.exit(0 if SingleInstance('worker').acquire(wait=20) else 3)"])
+    import time
+    time.sleep(1)
+    first.release()                                                      # the old one lets go; the new one takes over
+    assert p.wait(60) == 0
+
+
+def test_status_still_reads_the_process_id(work):
+    from reelsift import worker
+    lock = SingleInstance("worker")
+    assert lock.acquire()
+    assert open(util.wpath("worker.lock")).read().strip() == str(os.getpid())
+    lock.release()

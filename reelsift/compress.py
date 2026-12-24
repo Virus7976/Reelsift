@@ -537,35 +537,98 @@ def staged_size():
     return sum(os.path.getsize(p) for p in staged_files())
 
 
+_held: dict = {}             # lock file path -> the open file this process holds its lock through
+_LOCK_AT = 1 << 20          # Windows: lock a byte far past the process id, so others can still read it
+
+
+def _os_lock(f) -> bool:
+    """Take the operating system's lock on an open file, without waiting. Held until the file is closed or this
+    process ends (also by a crash), so a lock is never left behind."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(_LOCK_AT)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
 class SingleInstance:
-    """One of these per computer (compress, or the hub worker): a second one finds the first and stops."""
+    """One of these per computer (compress, the hub worker, its watchdog): a second one finds the first and stops.
+    The operating system's lock decides, in one step, so two started at the same moment can't both run. The file also
+    holds the process id, for `reelsift worker status` and for a worker from before 1.3.7 that holds no lock."""
     def __init__(self, name: str = "compress"):
         self.path = wpath(f"{name}.lock")
 
-    def acquire(self) -> bool:
+    def _old_one_running(self) -> bool:
         try:
             import psutil
-            if os.path.exists(self.path):
-                pid = int(open(self.path).read().strip() or 0)
-                if pid and psutil.pid_exists(pid) and pid != os.getpid():
-                    try:
-                        if "python" in psutil.Process(pid).name().lower() or "reelsift" in psutil.Process(pid).name().lower():
-                            return False
-                    except Exception:
-                        pass
-        except (ImportError, ValueError):
+            pid = int(open(self.path).read().strip() or 0)
+            if pid and pid != os.getpid() and psutil.pid_exists(pid):
+                name = psutil.Process(pid).name().lower()
+                return "python" in name or "reelsift" in name
+        except Exception:  # noqa: BLE001 - no file, no psutil, process gone: nothing old is running
             pass
-        with open(self.path, "w") as f:
-            f.write(str(os.getpid()))
+        return False
+
+    def _still_there(self, f) -> bool:
+        """The locked file is still the one at the path (the last holder may have removed it while letting go)."""
+        if os.name == "nt":
+            return True
+        try:
+            a, b = os.fstat(f.fileno()), os.stat(self.path)
+            return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+        except OSError:
+            return False
+
+    def acquire(self, wait: float = 0.0) -> bool:
+        """True when this process now runs alone. `wait`: seconds to keep trying (a restart hands over)."""
+        if self.path in _held:
+            return True
+        end = time.time() + wait
+        while True:
+            f = open(self.path, "a+")
+            if _os_lock(f) and self._still_there(f):
+                break
+            f.close()
+            if time.time() >= end:
+                return False
+            time.sleep(0.2)
+        if self._old_one_running():         # 1.3.6 or older wrote only its process id
+            f.close()
+            return False
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()))
+        f.flush()
+        _held[self.path] = f
         return True
 
     def release(self) -> None:
         """Let a new process take over (a restart after an update on Windows starts the new one first)."""
+        f = _held.pop(self.path, None)
         try:
             if int(open(self.path).read().strip() or 0) == os.getpid():
-                os.remove(self.path)
+                if f is not None:
+                    f.seek(0)
+                    f.truncate()
+                    f.flush()
+                if os.name != "nt" or f is None:
+                    os.remove(self.path)
         except (OSError, ValueError):
             pass
+        if f is not None:
+            f.close()
+            if os.name == "nt":
+                try:
+                    if not open(self.path).read().strip():
+                        os.remove(self.path)
+                except OSError:
+                    pass
 
 
 def do_job(job, log_con):

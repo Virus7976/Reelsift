@@ -388,6 +388,138 @@ def apply(version: str, current: str = __version__) -> bool:
     return False
 
 
+# ---- updating with nothing of Reelsift running
+# Windows won't let pip replace a file a running program has open: a DLL the worker loaded for photo analysis
+# (onnxruntime), or one another Reelsift program from this install holds (`reelsift compress`, the review page). So
+# the worker doesn't run pip itself: it hands the version to its watchdog and leaves; the watchdog stops the other
+# Reelsift programs (noting how each was started), installs, and starts them all again.
+STOP_WAIT = 20                   # seconds a program gets to end after being asked, before it's ended outright
+
+
+def hand_over(version: str) -> None:
+    """The worker, before leaving: the version its watchdog should install."""
+    st = _state()
+    st["hand_over"] = {"to": version, "at": time.time()}
+    _save(st)
+
+
+def handed_over() -> str:
+    """The watchdog: the version the worker handed over (once; an old one from long ago is ignored)."""
+    st = _state()
+    h = st.pop("hand_over", None)
+    _save(st)
+    if isinstance(h, dict) and time.time() - float(h.get("at") or 0) < 3600 and parse(str(h.get("to") or "")):
+        return str(h["to"])
+    return ""
+
+
+def _is_reelsift(cmd: list[str]) -> bool:
+    """A command line that runs Reelsift: the `reelsift` launcher, a Python running the `reelsift` script, or
+    `python -m reelsift ...`. Only the program and the script it runs count, so `pip install reelsift` doesn't."""
+    import ntpath
+
+    def name(a: str) -> str:
+        n = ntpath.basename(a).lower()           # splits both \\ and / paths
+        for end in (".exe", "-script.pyw", "-script.py", ".pyw", ".py"):
+            if n.endswith(end):
+                return n[: -len(end)]
+        return n
+    if not cmd:
+        return False
+    if name(cmd[0]) == "reelsift":
+        return True
+    if len(cmd) > 1 and not cmd[1].startswith("-") and name(cmd[1]) == "reelsift":
+        return True
+    for i, a in enumerate(cmd[1:3], start=1):    # python [-u] -m reelsift[.x]
+        if a == "-m":
+            return i + 1 < len(cmd) and cmd[i + 1].split(".")[0] == "reelsift"
+    return False
+
+
+def _from_here(exe: str) -> bool:
+    """A program started from this install: its Python (or a launcher) under this install's folder."""
+    if not exe:
+        return False
+    try:
+        if os.path.samefile(exe, sys.executable) or os.path.samefile(exe, console_python()):
+            return True
+    except OSError:
+        pass
+    top = os.path.normcase(os.path.abspath(sys.prefix))
+    return os.path.normcase(os.path.abspath(exe)).startswith(top + os.sep)
+
+
+def stop_others_here(mark: str = "") -> list[dict]:
+    """Stop every other Reelsift program from this install (not this process or the ones that started it), and
+    return how to start each again: [{"cmd": [...], "cwd": ...}]. `mark`: only command lines containing it (tests)."""
+    import psutil
+    me = psutil.Process()
+    skip = {me.pid, *(p.pid for p in me.parents())}
+    found = []
+    for p in psutil.process_iter(["pid", "ppid", "exe", "cmdline", "cwd"]):
+        i = p.info
+        cmd = i.get("cmdline") or []
+        if i["pid"] in skip or not cmd or not _is_reelsift(cmd) or not _from_here(i.get("exe") or ""):
+            continue
+        if mark and not any(mark in a for a in cmd):
+            continue
+        found.append(p)
+    pids = {p.pid for p in found}
+    tops = [p for p in found if p.info["ppid"] not in pids]   # a launcher and the Python it started: start one
+    saved, victims = [], []
+    for p in tops:
+        cmd = p.info["cmdline"]
+        if not any(a in ("worker", "update") for a in cmd[1:]):      # the worker is ours; `worker status` etc. end
+            saved.append({"cmd": cmd, "cwd": p.info.get("cwd") or None})
+        try:
+            victims += p.children(recursive=True)
+        except psutil.Error:
+            pass
+        victims.append(p)
+    for p in victims:
+        try:
+            p.terminate()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(victims, timeout=STOP_WAIT)
+    for p in alive:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(alive, timeout=STOP_WAIT)
+    return saved
+
+
+def stop_others() -> list[dict]:
+    """Before an update on Windows: stop the other Reelsift programs from this install. It runs in a short-lived
+    process of its own, so the library that finds and stops them isn't loaded here while pip runs."""
+    if not WINDOWS or install_kind() != "pip":
+        return []
+    try:
+        r = subprocess.run([console_python(), "-c", "import json; from reelsift import selfupdate as s; "
+                            "print(json.dumps(s.stop_others_here()))"],
+                           capture_output=True, text=True, timeout=STOP_WAIT * 3 + 30, creationflags=NO_WINDOW)
+        saved = json.loads((r.stdout or "").strip().splitlines()[-1]) if r.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        saved = []
+    for s in saved:
+        say(f"update: stopped for now: {' '.join(s['cmd'][1:])}")
+    return saved
+
+
+def start_again(saved: list[dict]) -> None:
+    """After an update (or a failed one): start the programs stop_others stopped, as they were started."""
+    for s in saved:
+        try:
+            kw = {"creationflags": 0x00000008 | 0x00000200 | NO_WINDOW} if WINDOWS else {"start_new_session": True}
+            subprocess.Popen(s["cmd"], cwd=s.get("cwd") or None, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True, **kw)
+            say(f"update: started again: {' '.join(s['cmd'][1:])}")
+        except OSError as e:
+            say(f"update: couldn't start again ({e}): {' '.join(s['cmd'])}")
+
+
 def restart() -> None:
     """Start again on the newly installed code, with the same arguments."""
     argv = [sys.executable, "-m", "reelsift", *sys.argv[1:]]

@@ -153,5 +153,5 @@ def test_the_hub_says_whether_to_keep_the_computer_awake(hub, monkeypatch):
         return 200, {"ok": True, "keep_awake": {"on": True, "after_min": 45}}
     monkeypatch.setattr(w.hub, "call", call)
     w.heartbeat()
-    assert w.awake.hub == {"on": True, "after_min": 45}
+    assert w.awake.hub == {"on": True, "after_min": 45, "always": False}
     assert sent[0]["caps"]["awake"] == "sleep allowed"

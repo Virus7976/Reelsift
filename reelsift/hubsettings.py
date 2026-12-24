@@ -1,7 +1,8 @@
 """The worker's settings, kept the same on this computer and on the media hub, and making way for the person at
 the PC.
 
-Settings: paused, editing, pause_for_games, back_off (with back_off_cpu and back_off_gpu) and analyse. They live in
+Settings: paused, editing, pause_for_games, back_off (with back_off_cpu and back_off_gpu), analyse and local_files
+(shrinking this computer's own videos when the hub asks). They live in
 the worker's key file next to its hub key. A change made here (`reelsift worker pause`, `resume`, `editing`) is
 kept as a change to send; every heartbeat sends the settings as they are, the hub's revision this computer applied,
 and those changes. A hub that keeps settings answers with its settings and revision, which are applied when the
@@ -13,7 +14,7 @@ from __future__ import annotations
 from .config import cfg
 
 DEFAULTS = {"paused": False, "editing": False, "pause_for_games": True, "back_off": True, "back_off_cpu": 50,
-            "back_off_gpu": 30, "analyse": True}
+            "back_off_gpu": 30, "analyse": True, "local_files": True}
 RANGE = {"back_off_cpu": (10, 95), "back_off_gpu": (5, 95)}
 
 
@@ -37,7 +38,8 @@ def clean(values) -> dict:
 def now(k: dict) -> dict:
     """The settings in force, from the key file `k`: what the hub (or this computer) set, else reelsift.toml."""
     c = cfg()
-    s = dict(DEFAULTS, pause_for_games=bool(c["compress"]["pause_for_games"]), analyse=bool(c["worker"]["analyse"]))
+    s = dict(DEFAULTS, pause_for_games=bool(c["compress"]["pause_for_games"]), analyse=bool(c["worker"]["analyse"]),
+             local_files=bool(c["worker"].get("local_files", True)))
     s.update(clean(k.get("settings")))
     s["paused"], s["editing"] = bool(k.get("paused")), bool(k.get("editing"))   # the switches kept since 1.0
     return s

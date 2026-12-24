@@ -173,6 +173,10 @@ def cmd_worker(a):
         worker.switch("editing", a.value == "on")
     elif a.action in ("pause", "resume"):
         worker.switch("paused", a.action == "pause")
+    elif a.action == "local":
+        if a.value not in ("on", "off"):
+            raise SystemExit("reelsift worker local on | off   (let the hub shrink this computer's own videos)")
+        worker.switch("local_files", a.value == "on")
     elif a.action == "status":
         worker.status()
     elif a.action in ("start", "stop", "restart", "update", "log"):
@@ -287,11 +291,11 @@ def main(argv=None):
     s = sub.add_parser("autostart", help="start compression at log-in"); s.add_argument("state", choices=["on", "off"])
     s.add_argument("--worker", action="store_true", help="the hub worker instead of compression"); s.set_defaults(fn=cmd_autostart)
     s = sub.add_parser("worker", help="encode videos for a media hub (enroll, editing on|off, pause, resume, status, "
-                                      "start, stop, restart, update, log)")
+                                      "start, stop, restart, update, log, local on|off)")
     s.add_argument("action", nargs="?", default="run",
                    choices=["run", "enroll", "editing", "pause", "resume", "status", "start", "stop", "restart",
-                            "update", "log"])
-    s.add_argument("value", nargs="?", help="on | off (for editing)")
+                            "update", "log", "local"])
+    s.add_argument("value", nargs="?", help="on | off (for editing and local)")
     s.add_argument("--hub", help="the hub's address, e.g. https://hub.example.com"); s.add_argument("--code", help="one-time code from the hub")
     s.add_argument("--name", help="what this computer is called on the hub (default: its name)")
     s.add_argument("--once", action="store_true", help="one job, then stop"); s.set_defaults(fn=cmd_worker)

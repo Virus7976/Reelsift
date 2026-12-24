@@ -133,6 +133,8 @@ DEFAULTS: dict = {
         "analyse": True,           # also look at photos for the hub (faces, search) when there's nothing to encode;
                                    # needs the AI extra (pip install "reelsift[ai-cuda]", or [ai] for the CPU)
         "auto_update": True,       # install the Reelsift version the hub asks for (from GitHub releases), between jobs
+        "local_files": True,       # let the hub shrink videos in folders picked for this computer on its hub page
+                                   # (after its owner approves the list); also `reelsift worker local on | off`
     },
     "people": {
         # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.

@@ -391,6 +391,28 @@ time, the same faces and CLIP models as `reelsift scan`, each file deleted once 
 back (faces, a CLIP embedding for search, a thumbnail). The hub groups the faces into people and makes the library
 searchable. `analyse = false` in `[worker]` turns it off.
 
+**It can shrink its own videos too.** A hub that knows this (media hub 0.18+) can pick folders on this computer
+from its page for it. This computer first only looks: it walks those folders and sends each video's size, date and
+ffprobe output, and changes nothing. Once the hub's owner approves the list, it shrinks them one at a time, before
+any of the hub's own jobs:
+
+- It encodes into its scratch folder, then sends the new file's details, frame counts and a full decode's result to
+  the hub, which checks them with its own rules.
+- Only when the hub says the result is good, the original moves to `_media_holding` at the top of a drive the hub
+  chose. That's the same drive, or another one with room when this one is nearly full; then the original is copied
+  there and read back before it leaves, so the full drive gets space back. The new file takes its place with the
+  original's date. A different extension (an `.avi` becomes an `.mp4`) goes beside it, never over another file.
+- **It picks up where it left off.** A journal records each step before it is taken. After a crash, a power cut or
+  a restart, the worker finishes the half-done step (or throws away a half-made encode and starts that video again)
+  before anything else. A file is never missing, doubled or half written.
+- A drive too full for the next step makes that video wait, and the hub shows how much room it needs. Nothing is
+  half done.
+- **Put back** and **Empty** come from the hub: put back returns the original and moves the shrunk file to holding.
+  Empty deletes originals from holding, only those the hub was told about, and only while each still has the
+  original's size.
+- `reelsift worker local off` (or the switch on the hub's page) means the hub never reads or changes files on this
+  computer. `local on` allows it again.
+
 It also keeps itself up to date. The hub says which Reelsift its workers should run (`latest`, a version, or
 `off`); between jobs the worker installs that release from this repo's GitHub releases, with the extras it already
 has, checks the new version starts, and restarts on it. If it doesn't start, the old version is copied back and that

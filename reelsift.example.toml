@@ -117,6 +117,7 @@ encoders = []             # only these, best first (empty: every HEVC encoder th
 scratch = ""              # temporary files (empty: <workdir>/worker); room for one video and its encode
 analyse = true            # also look at photos for the hub (faces, search) when there's nothing to encode (AI extra)
 auto_update = true      # install the Reelsift version the hub asks for (from GitHub releases), between jobs
+local_files = true        # let the hub shrink videos in folders picked for this computer (after its owner approves)
 
 [people]
 known = "~/Reelsift/People"        # one folder per person with a few photos; matching groups are named for you

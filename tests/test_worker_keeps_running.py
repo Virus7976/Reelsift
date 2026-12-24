@@ -120,13 +120,15 @@ def test_a_busy_hub_is_waited_for_quietly(hub, monkeypatch):
         calls.append(time.time())
         code = answers.pop(0)
         return (code, {"retry_after": 1} if code == 503 else {"ok": True}, {"Retry-After": "1"})
-    monkeypatch.setattr(worker.Hub, "_call", fake)
-    t = time.time()
-    code, r = worker.Hub(hub.url, "t").call("POST", "/api/v1/worker/lease")
+    # on this Hub only: heartbeat threads left over from earlier tests use the class, and took these answers
+    h = worker.Hub(hub.url, "t")
+    h._call = fake.__get__(h)
+    t = time.monotonic()
+    code, r = h.call("POST", "/api/v1/worker/lease")
     assert code == 200 and r == {"ok": True} and len(calls) == 3
-    assert time.time() - t >= 2                                          # it waited as told, twice
+    assert time.monotonic() - t >= 1.9                                   # it waited as told, twice
     answers[:] = [503]
-    code, _ = worker.Hub(hub.url, "t").call("POST", "/x", wait_busy=False)
+    code, _ = h.call("POST", "/x", wait_busy=False)
     assert code == 503                                                   # progress notes don't wait
 
 

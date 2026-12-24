@@ -14,6 +14,7 @@ boxes, embeddings and crops, a CLIP embedding, a thumbnail). Needs the AI extra;
   reelsift worker --once                                      one job (or none), then stop
   reelsift worker editing on | off                            no jobs while you edit (the hub sends them elsewhere)
   reelsift worker pause | resume                              no jobs for now
+  reelsift worker local on | off                              let the hub shrink this computer's own videos (or not)
   reelsift worker status                                      what the hub and this computer know
 
 The hub's worker API (/api/openapi.json on the hub, tag "worker") is the contract: register, heartbeat, lease a
@@ -433,6 +434,10 @@ class Worker:
         self.batch = None           # the analysis batch in hand: the heartbeat names it, so the hub keeps it ours
         self.batch_gone = None      # a batch the hub says it has taken back (the heartbeat's answer)
         self.awake = keepawake.KeepAwake(allowed_here=bool(cfg()["compress"]["keep_awake"]))
+        self.local = None           # this computer's own videos (localjobs.Local), made when first needed
+        self.local_tree_wanted = False
+        self.local_asks = []        # put back / empty, from the heartbeat's answer
+        self.local_recovered = 0.0  # when the journal was last gone through
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self) -> None:
@@ -451,6 +456,10 @@ class Worker:
             if r.get("batch_gone") and r.get("batch_gone") == self.batch:
                 self.batch_gone = self.batch    # do_batch and fetch stop at their next step
             self.want = r.get("reelsift")
+            if r.get("local_tree_wanted"):
+                self.local_tree_wanted = True
+            if isinstance(r.get("local_asks"), list) and r["local_asks"]:
+                self.local_asks = [a for a in r["local_asks"] if isinstance(a, dict) and a.get("do") in ("put_back", "empty")]
             self.awake.set_hub(r.get("keep_awake"))
             c = r.get("command")
             if isinstance(c, dict) and isinstance(c.get("id"), int) and c.get("do") in ("restart", "update", "send_log") \
@@ -520,6 +529,7 @@ class Worker:
                     return
             job = None
             try:
+                self.local_housekeeping()
                 if state()[0] == "available":
                     code, job = self.hub.call("POST", "/api/v1/worker/lease")
                     if code == 401:
@@ -531,6 +541,10 @@ class Worker:
                     self.trouble_over()
                 if job and job.get("kind") == "analyse":
                     self.do_batch(job)
+                elif job and job.get("kind") == "local_scan":
+                    self.own().scan(job, drives())
+                elif job and job.get("kind") == "local_encode":
+                    self.do_local(job)
                 elif job:
                     self.do_job(job)
             except SystemExit:
@@ -622,6 +636,68 @@ class Worker:
         self.heartbeat()        # tell the hub it failed (caps.update)
         return False
 
+    # ---- this computer's own videos (localjobs.py)
+    def own(self):
+        if self.local is None:
+            from .localjobs import Local
+            self.local = Local(self)
+        return self.local
+
+    def local_on(self) -> bool:
+        return bool(hubsettings.now(load_key()).get("local_files", True))
+
+    def local_housekeeping(self) -> None:
+        """Between jobs: finish what a crash left half done (first, always, even when switched off since: it only
+        ever completes a step that was already approved), then the folder list and put back / empty."""
+        L = None
+        if self.local is not None or os.path.exists(wpath("local.db")):
+            L = self.own()
+            if L.pending() and (not self.local_recovered or time.time() - self.local_recovered > 600):
+                self.local_recovered = time.time()
+                L.recover(drives())
+            self.local_recovered = self.local_recovered or time.time()
+        if not self.local_on():
+            self.local_tree_wanted, self.local_asks = False, []
+            return
+        if self.local_tree_wanted:
+            self.local_tree_wanted = False
+            n = self.own().send_tree(drives())
+            say(f"sent the hub this computer's folder list ({n} folders)")
+        if self.local_asks:
+            L = self.own()
+            L.asks, self.local_asks = self.local_asks, []
+            L.do_asks(drives())
+
+    def do_local(self, job: dict) -> None:
+        L = self.own()
+        self.awake.work_started()
+        try:
+            L.encode(job, drives())
+        except Cancelled:
+            say(f"own video {job['job_id']}: the hub took it back")
+            self._local_forget(job)
+        except Exception as e:  # noqa: BLE001
+            msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
+            row = next((r for r in L.journal.rows() if r["fid"] == job["job_id"]), None)
+            if row is None or row["step"] in ("encoding", "checking"):
+                self._local_forget(job)                 # nothing touched yet: the hub hands it out again
+                L.fail(job, msg)
+            else:                                       # past the hub's check: the journal finishes it later
+                say(f"own video {job['job_id']}: stopped at {row['step']} ({msg}); it's finished at the next start")
+                self.problem = f"own video {job['job_id']}: {msg}"[:300]
+                if not self.stopping:
+                    L.fail(job, msg)
+        finally:
+            self.awake.work_ended()
+
+    def _local_forget(self, job: dict) -> None:
+        L = self.own()
+        row = next((r for r in L.journal.rows() if r["fid"] == job["job_id"]), None)
+        if row and row["step"] in ("encoding", "checking"):
+            from .localjobs import _rm
+            _rm(row["data"].get("tmp"))
+            L.journal.drop(job["job_id"])
+
     def do_job(self, job: dict) -> None:
         jid = job["job_id"]
         d = scratch()
@@ -649,8 +725,8 @@ class Worker:
                 except OSError:
                     pass
 
-    def progress(self, jid, pct, phase) -> None:
-        code, r = self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/progress", {"percent": pct, "phase": phase},
+    def progress(self, jid, pct, phase, url=None) -> None:
+        code, r = self.hub.call("POST", url or f"/api/v1/worker/jobs/{jid}/progress", {"percent": pct, "phase": phase},
                                 wait_busy=False)    # never hold up an encode for a progress note
         if code == 404 or (r or {}).get("cancel"):
             raise Cancelled()
@@ -768,7 +844,7 @@ class Worker:
                 if time.time() - last > PROGRESS_SEC:
                     try:
                         self.progress(jid, pct[0], ("paused (someone is using the PC)" if why == "someone is using this computer"
-                                                    else "paused (game)") if paused else "encode")
+                                                    else "paused (game)") if paused else "encode", url=job.get("progress"))
                     except Cancelled:
                         if paused:
                             ps.resume()
@@ -1048,7 +1124,10 @@ def switch(what: str, on: bool) -> None:
     print({("editing", True): "Editing: no jobs on this computer until 'reelsift worker editing off'.",
            ("editing", False): "Editing off: taking jobs again.",
            ("paused", True): "Paused: no new jobs until 'reelsift worker resume'.",
-           ("paused", False): "Resumed: taking jobs again."}[(what, on)])
+           ("paused", False): "Resumed: taking jobs again.",
+           ("local_files", True): "The hub may shrink videos in folders picked for this computer (after approval).",
+           ("local_files", False): "The hub won't read or change files on this computer (what it already started is "
+                                   "finished safely)."}[(what, on)])
 
 
 def _remove(p) -> None:

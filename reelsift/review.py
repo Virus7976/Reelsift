@@ -809,6 +809,10 @@ class H(BaseHTTPRequestHandler):
                 if st["result"] and st["result"].get("ok") and st["result"].get("at", 0) > DATA_AT[0]:
                     reload_data()           # the scan finished: show what it found
                 return self.send(200, {**st, "summary": summary()})
+            if u.path == "/api/compress":
+                from . import app
+                return self.send(200, {"hub": app.hub_joined(), "asked": app.compress_asked(), **app.compress_status(),
+                                       "kept": app.kept_summary(max_age=5)})
             if u.path in ("/", "/m", "/desktop"):
                 return self.page(u.path == "/m" or (u.path == "/" and mobile_ua))
             if u.path == "/clip":
@@ -922,6 +926,15 @@ class H(BaseHTTPRequestHandler):
             if u == "/api/folders/refresh":
                 from . import app
                 app.refresh_tree(); return self.send(200, {"ok": True})
+            if u == "/api/compress":
+                from . import app
+                if body.get("do") == "stop":
+                    app.stop_compress()
+                elif app.hub_joined():
+                    app.ask_compress()      # the hub decides what's worth it and where it runs; an admin approves
+                else:
+                    app.start_compress()
+                return self.send(200, {"hub": app.hub_joined(), "asked": app.compress_asked(), **app.compress_status()})
             if u == "/api/scan":
                 from . import app
                 if body.get("do") == "stop":

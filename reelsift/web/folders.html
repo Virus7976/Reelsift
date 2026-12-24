@@ -34,6 +34,7 @@ li .path{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
 <main>
   <section class="p" id="mine"></section>
   <section class="p" id="scan"></section>
+  <section class="p" id="compress"></section>
   <section class="p">
     <h2>Find folders on this computer</h2>
     <p class="small mute" id="drives"></p>
@@ -110,11 +111,28 @@ function drawScan(){
   }
   $('#scan').innerHTML=h;
 }
+let C=null;
+async function compState(){ C=await (await fetch('/api/compress')).json(); drawComp(); if(C.running) setTimeout(compState,4000); }
+function drawComp(){
+  if(!C) return;
+  const k=C.kept||{videos:0,bytes:0};
+  let h='<h2>Compress what you kept</h2>';
+  if(C.running) h+=`<p>Compressing… <span class="small mute">started ${ago(C.started)}</span></p><p class="small mute">${esc(C.line)}</p><button class="g" onclick="compDo('stop')">Stop</button>`;
+  else if(!k.videos) h+='<p class="mute">Nothing kept yet. Review first: what you keep can then be compressed.</p>';
+  else if(C.hub) h+=`<p>${num(k.videos)} kept video${k.videos==1?'':'s'}, ${size(k.bytes)}.</p>
+     <p class="small mute">This computer works for a media hub, so the hub decides what's worth compressing and where it runs; someone approves it on the hub. Originals go to a holding folder, never deleted.</p>
+     <button onclick="compDo('start')">${C.asked?'Ask the hub again':'Ask the hub to compress them'}</button>${C.asked?` <span class="small mute">asked ${ago(C.asked)}</span>`:''}`;
+  else h+=`<p>${num(k.videos)} kept video${k.videos==1?'':'s'}, ${size(k.bytes)}.</p>
+     <p class="small mute">Compressed copies go to your output folder; the originals stay where they are.</p>
+     <button onclick="compDo('start')">Compress them</button>`;
+  $('#compress').innerHTML=h;
+}
+async function compDo(what){ await post('/api/compress',{do:what}); setTimeout(compState,800); }
 async function scanDo(what){ await post('/api/scan',{do:what}); setTimeout(scanState,800); }
 
 $('#q').oninput=()=>drawFound();
 $('#sort').onclick=()=>{sortBy={size:'videos',videos:'name',name:'size'}[sortBy]; drawFound();};
 $('#recount').onclick=async()=>{await post('/api/folders/refresh'); D.counting=true; drawFound(); setTimeout(load,3000);};
-load().then(scanState);
+load().then(scanState).then(compState);
 </script>
 </body></html>

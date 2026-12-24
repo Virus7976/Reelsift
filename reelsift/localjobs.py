@@ -387,8 +387,24 @@ class Local:
                     raise RuntimeError(f"the hub answered {code}: {r}")
             batch, last = [], time.time()
 
+        if job.get("source") == "reelsift":    # what was kept in Reelsift's review, not every video there
+            from .app import kept_videos
+            self.say("the hub's look is Reelsift's kept videos")
+            kept = kept_videos(job["folders"], [s for s in job["skip"] if os.path.isabs(s)])
+
+            def videos():
+                for p, _, _ in kept:
+                    if self.w.stopping:
+                        return
+                    try:
+                        yield p, os.stat(p)
+                    except OSError:
+                        continue
+        else:
+            def videos():
+                yield from walk_videos(job["folders"], job["skip"], job["exts"], lambda: self.w.stopping)
         try:
-            for path, st in walk_videos(job["folders"], job["skip"], job["exts"], lambda: self.w.stopping):
+            for path, st in videos():
                 self.alive()
                 item = {"path": path, "drive": drive_of(path, drives), "size": st.st_size, "mtime": st.st_mtime}
                 try:

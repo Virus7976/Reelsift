@@ -145,6 +145,10 @@ def test_enrol_take_a_job_and_upload_it(setup):
     assert hub.failed is None
     assert hub.heartbeats[0]["state"] == "available"
     assert not os.listdir(worker.scratch())            # temporary files are gone
+    from reelsift import status                        # and the tray icon on this computer knows
+    v = status.view()
+    assert v["recent"][0]["result"] == "ok" and "→" in v["recent"][0]["text"] and v["job"] is None
+    assert v["name"] == "test computer" and v["hub"]["ok"]
 
 
 def test_wrong_code_is_refused(setup, tmp_path):
@@ -165,6 +169,8 @@ def test_a_failed_encode_is_handed_back(setup):
     hub = setup(args=broken, fallback=broken)
     worker.main(once=True)
     assert hub.completed is None and "ffmpeg failed" in hub.failed["error"]
+    from reelsift import status
+    assert status.view()["recent"][0]["result"] == "failed"
 
 
 def test_cancelled_by_the_hub(setup):

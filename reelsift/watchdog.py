@@ -32,7 +32,7 @@ import time
 import traceback
 import uuid
 
-from . import __version__
+from . import __version__, status
 from .util import NO_WINDOW, WINDOWS, log, wpath
 
 RESTART = 75                # "start me again" (restart, or an update installed new code)
@@ -230,6 +230,7 @@ def run_child() -> None:
     except SystemExit as e:
         if isinstance(e.code, str):         # a reason to stop for good: tell the hub, don't start again
             say(e.code)
+            status.note_stopped(e.code)
             write_report("fatal", e.code, logs_text())
             mark_reported()
             send_outbox()
@@ -246,6 +247,15 @@ def console_ok() -> bool:
         return sys.stdout is not None and sys.stdout.fileno() >= 0
     except (OSError, ValueError, AttributeError):
         return False
+
+
+def tray_icon(do: str) -> None:
+    """tray.start or tray.ask_quit. Whatever is wrong with the icon, even its code not loading, stays in here."""
+    try:
+        from . import tray
+        getattr(tray, do)()
+    except Exception as e:  # noqa: BLE001
+        say(f"watchdog: no tray icon ({do}: {type(e).__name__}: {e}); work goes on")
 
 
 # ---- the watchdog itself
@@ -335,6 +345,8 @@ class Watchdog:
                 say(f"watchdog: starting the worker again in {wait} s")
             else:
                 say(f"watchdog: the worker stopped unexpectedly (exit code {code}); starting it again in {wait} s")
+            status.note_stopped("It was stuck." if code == STALLED else "It stopped unexpectedly. The log says more.",
+                                again_at=time.time() + wait)
             if not self.wait_before_next(wait):
                 return 0
 
@@ -393,6 +405,7 @@ class Watchdog:
         msg = (f"stopped after {len(self.crashes)} crashes within an hour. From the hub: Restart tries again, "
                "Update now installs the version the hub asks for (an older one to go back)")
         self.parked_why = msg
+        status.note_stopped(msg[0].upper() + msg[1:])
         say("watchdog: " + msg)
         write_report("gave_up", msg, logs_text())
         send_outbox()
@@ -405,11 +418,13 @@ class Watchdog:
         from . import selfupdate
         if not version:
             return "again"
+        tray_icon("ask_quit")               # it leaves by itself, so no dead icon stays behind
         saved = selfupdate.stop_others()
         try:
             ok = selfupdate.apply(version)
         finally:
             selfupdate.start_again(saved)
+            tray_icon("start")              # a second one (the new watchdog starts it too) finds the first and leaves
         return RESTART if ok else "again"
 
     def park(self, hub=None):
@@ -475,6 +490,7 @@ def main() -> None:
     if not lock.acquire():
         print("The worker is already running on this computer (`reelsift worker status` shows it)."); return
     try:
+        tray_icon("start")                  # the icon on this computer: its own process, and never our problem
         send_outbox()                       # anything left from last time
         code = Watchdog().run()
     finally:

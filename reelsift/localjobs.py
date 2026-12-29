@@ -478,6 +478,7 @@ class Local:
             raise RuntimeError(f"the hub couldn't check it ({code})")
         if not r.get("ok"):
             self.say(f"own video {fid}: left as it is ({'; '.join(r.get('problems') or [])[:200]})")
+            self._note(job, "skipped", "Left as it is: " + "; ".join(r.get("problems") or ["the copy wasn't good enough"]))
             self.journal.drop(fid)
             _rm(tmp)
             return
@@ -644,12 +645,23 @@ class Local:
             return False
         self.journal.drop(fid)
         _rm(data.get("tmp"))
+        self._note(job, "ok", before=job["size"], after=data["new_size"])
         self.say(f"own video {fid}: done, {job['size'] / 1e6:.0f} MB -> {data['new_size'] / 1e6:.0f} MB; "
                  f"original in {data['held']}" + ("" if code == 200 else f" (the hub said: {(r or {}).get('error')})"))
         return True
 
+    def _note(self, job: dict, result: str, note: str = "", **kw) -> None:
+        """For the tray icon on this computer (a finished step after a restart has no job in hand)."""
+        now = getattr(self.w, "now", None)
+        if now:
+            now.done(result, note, job={"kind": "own", "name": os.path.basename(job["path"].replace("\\", "/"))}, **kw)
+
     def fail(self, job: dict, error: str, space: dict | None = None, changed: bool = False) -> None:
         self.say(f"own video {job['job_id']}: {error}")
+        if not self.w.stopping:
+            grew = error.startswith("NotSmaller")
+            self._note(job, "skipped" if space or changed or grew else "failed",
+                       "Left as it is: a copy wouldn't be smaller" if grew else error)
         body = {"error": error[:400]}
         if space:
             body["space"] = space

@@ -180,6 +180,9 @@ def test_shrink_on_the_same_drive(pc):
     assert pc.hub.done["1"] == {"new_path": str(pc.video), "new_size": os.path.getsize(pc.video), "held": str(held)}
     assert not localjobs.Journal().rows() and not parts(pc.D)
     assert not os.listdir(pc.C / "scratch")
+    from reelsift import status
+    r = status.view()["recent"]
+    assert [(x["result"], x["name"], x["whose"]) for x in r] == [("ok", "party.mp4", "This computer's own video")]
 
 
 def test_a_new_extension_goes_beside_and_originals_to_another_drive(pc, monkeypatch):
@@ -204,6 +207,8 @@ def test_a_refused_check_leaves_everything(pc):
     assert sha(pc.video) == pc.orig
     assert not (pc.D / "_media_holding" / "Videos").exists()
     assert "1" not in pc.hub.done and not localjobs.Journal().rows() and not os.listdir(pc.C / "scratch")
+    from reelsift import status
+    assert status.view()["recent"][0]["result"] == "skipped"
 
 
 def test_a_changed_file_or_a_full_drive_is_left_alone(pc, monkeypatch):

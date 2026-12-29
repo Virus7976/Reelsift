@@ -137,6 +137,8 @@ DEFAULTS: dict = {
                                    # (after its owner approves the list); also `reelsift worker local on | off`
         "lend": True,              # serve an original to another worker on the home network when the hub signed a
                                    # ticket for it (page port + 1), so they can help compress a full PC
+        "tray": True,              # an icon by the clock that shows what the worker is doing here (Windows, and Linux
+                                   # desktops with tray icons); it starts with the worker
     },
     "people": {
         # One sub-folder per person, with a few photos of them. Groups that clearly match are named for you.

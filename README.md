@@ -391,6 +391,15 @@ reelsift worker update           # install the version the hub asks for, after t
 It is as polite as `reelsift compress`: same priority, frozen while a game runs (the hub sees it as "gaming" and
 waits), and it resumes downloads and uploads after a dropped connection. Settings: `[worker]`.
 
+**An icon by the clock shows what it is doing here** (Windows, and Linux desktops with tray icons: KDE, Cinnamon,
+Xfce, GNOME with its AppIndicator extension). A green play sign: working. Grey lines: nothing to do. Two bars: paused.
+An orange exclamation mark: something needs a look, like a worker that isn't running or a hub that can't be reached.
+Hover for the current job and how far it is; click for a small window with the job, the latest results and errors, the
+connection to the hub, and Pause; right-click for the menu, which also opens Reelsift's page. The icon is a program of
+its own that only reads what the worker writes down: hiding it or closing the window never stops work. Windows 11 puts
+new icons behind the **^** arrow; drag it out to always see it. `reelsift tray hide` hides it until the next sign-in,
+`tray = false` in `[worker]` for good.
+
 **It makes way for you.** On Windows, while you are using the computer (keyboard or mouse in the last 2 minutes)
 and other programs need more than 50% of the CPU or 30% of an NVIDIA graphics card for half a minute, the encode is
 frozen, not cancelled. It goes on when they've been quiet for 2 minutes, or 2 minutes after you stop. Browsing the
@@ -642,6 +651,7 @@ dead_scenes = ["an empty highway", "a parked car view of a car park", "a dark ni
 | `reelsift export` | The whole plan as a CSV, for a spreadsheet or your own scripts |
 | `reelsift models` | Download the AI models now (for offline use later) |
 | `reelsift worker` | Encode videos for a media hub. `enroll --hub URL --code CODE`, `editing on\|off`, `pause`, `resume`, `status`, `log`, `update`, `start`, `stop`, `restart`, `--once` |
+| `reelsift tray` | Show the icon by the clock (it starts with the worker). `hide` hides it until the next sign-in |
 | `reelsift autostart on\|off` | Run compression now and at log-in (`--worker`: the hub worker); only one of each runs at a time |
 | `reelsift doctor` | Check the install: Python, ffmpeg, GPU, settings, folders |
 

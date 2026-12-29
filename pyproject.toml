@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reelsift"
-version = "1.9.1"
+version = "1.10.0"
 description = "Find the footage worth keeping, drop the copies, compress the rest. Local, private, reviewable from your phone."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -23,6 +23,7 @@ dependencies = [
   "psutil>=5.9",
   "tomli>=2.0; python_version < '3.11'",
   "truststore>=0.9",
+  "jeepney>=0.8; sys_platform == 'linux'",   # the tray icon on Linux desktops (pure Python)
 ]
 
 [project.optional-dependencies]

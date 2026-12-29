@@ -4,8 +4,10 @@ import subprocess
 
 import pytest
 
-from reelsift import config
-from reelsift.util import find_tool
+os.environ["REELSIFT_NO_TRAY"] = "1"        # tests never put an icon on a real desktop (nor do workers they start)
+
+from reelsift import config  # noqa: E402
+from reelsift.util import find_tool  # noqa: E402
 
 
 @pytest.fixture

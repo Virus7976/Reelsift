@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -8,6 +9,32 @@ os.environ["REELSIFT_NO_TRAY"] = "1"        # tests never put an icon on a real 
 
 from reelsift import config  # noqa: E402
 from reelsift.util import find_tool  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def nothing_left_over(monkeypatch):
+    """A worker started by a test checks in with its hub on a thread of its own. Without this it went on during the tests
+    after it (a check-in to a hub that is gone takes a while to give up), and wrote its state and load over theirs."""
+    from reelsift import worker
+    made, threads, init, beats = [], [], worker.Worker.__init__, worker.Worker.heartbeats
+
+    def new(self, *a, **k):
+        made.append(self)
+        init(self, *a, **k)
+
+    def heartbeats(self):
+        threads.append(threading.current_thread())
+        beats(self)
+    monkeypatch.setattr(worker.Worker, "__init__", new)
+    monkeypatch.setattr(worker.Worker, "heartbeats", heartbeats)
+    monkeypatch.setattr(worker, "_last_load", (0.0, {}))
+    yield
+    for w in made:
+        w.stopping = True
+        if hasattr(w, "now"):
+            w.now.save = lambda: None           # one that is still waiting for an answer writes nothing any more
+    for t in threads:
+        t.join(3)
 
 
 @pytest.fixture

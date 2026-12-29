@@ -37,7 +37,7 @@ import traceback
 import urllib.error
 import urllib.request
 
-from . import __version__, rotation, selfupdate
+from . import __version__, power, rotation, selfupdate
 from .config import cfg, expand
 from . import hubsettings, keepawake, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
@@ -47,6 +47,7 @@ CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit
 HEARTBEAT_SEC = 60
 APP_COMMANDS = ("page_on", "page_off", "scan_start", "scan_stop")      # Reelsift's page and scan, from the hub
 IDLE_POLL_SEC = 30
+WAIT_SEC = 20               # the hub holds "anything new for me?" this long; asked again until the next check-in is due
 PROGRESS_SEC = 15
 TROUBLE_MAX_WAIT = 300      # waits between tries grow to this while the hub keeps failing
 IDLE_AFTER = 10             # this many failures in a row: idle, and only try every IDLE_WAIT seconds
@@ -516,6 +517,9 @@ class Worker:
         self.errors = 0             # hub problems in a row
         self.problem = ""           # the latest one, sent with the heartbeat until the hub answers again
         self.beating = False
+        self.seen = None            # what the hub last told us is current; None: this hub can't say when it changes
+        self.nudged = threading.Event()     # the hub has something new: stop waiting, ask for work now
+        self.sleeper = power.Sleeper()
         self.batch = None           # the analysis batch in hand: the heartbeat names it, so the hub keeps it ours
         self.batch_gone = None      # a batch the hub says it has taken back (the heartbeat's answer)
         self.awake = keepawake.KeepAwake(allowed_here=bool(cfg()["compress"]["keep_awake"]))
@@ -529,7 +533,7 @@ class Worker:
         self.keeper = Keeper(report=lambda kind, summary, text: watchdog.write_report(kind, summary, text))
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
-    def heartbeat(self) -> None:
+    def heartbeat(self, asleep=False) -> None:
         st, why = state()
         part = hubsettings.heartbeat_part(load_key())
         looks = self.analyse if part["settings"]["analyse"] else None     # "look at photos" off: no photo batches
@@ -537,7 +541,7 @@ class Worker:
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
-                                          "app": self.app_status(),
+                                          "app": self.app_status(), "power": self.power_status(asleep),
                                           **({"lend": self.lender.status()} if self.lender else {}),
                                           **({"problem": self.problem} if self.problem else {})},
                                  **part, **({"batch": self.batch} if self.batch else {})},
@@ -547,6 +551,13 @@ class Worker:
             if r.get("batch_gone") and r.get("batch_gone") == self.batch:
                 self.batch_gone = self.batch    # do_batch and fetch stop at their next step
             self.want = r.get("reelsift")
+            selfupdate.hint(r.get("reelsift_latest"))
+            self.seen = r["seen"] if isinstance(r.get("seen"), str) else None
+            self.sleeper.set_hub(r.get("sleep"))
+            self.awake.needed = r.get("needed") is True
+            if r.get("wake"):
+                n = power.wake(r["wake"])
+                say(f"sent the wake-up packet for {n} computer{'s' if n != 1 else ''} (the hub asked)")
             if r.get("local_tree_wanted"):
                 self.local_tree_wanted = True
             if isinstance(r.get("local_asks"), list) and r["local_asks"]:
@@ -595,10 +606,47 @@ class Worker:
                 return
             except Exception as e:  # noqa: BLE001 - network trouble: try again next time
                 say(f"hub not reachable: {e}")
-            for _ in range(HEARTBEAT_SEC):
-                if self.stopping:
-                    return
-                time.sleep(1)
+            self.until_next(HEARTBEAT_SEC)
+
+    def until_next(self, seconds: float) -> None:
+        """Wait for the next heartbeat, or for the hub to say something changed (then the main loop asks for work too)."""
+        end = time.monotonic() + seconds
+        wall = time.time() + seconds            # goes on during sleep: check in soon after waking up
+        time.sleep(1)                           # never more than one a second, whatever the hub answers
+        while not self.stopping and time.monotonic() < end and time.time() < wall:
+            if self.seen is None:               # an older hub, or it didn't answer: just wait
+                time.sleep(1); continue
+            code, r = self.hub.call("POST", "/api/v1/worker/wait", {"seen": self.seen}, timeout=WAIT_SEC + 15, wait_busy=False)
+            if code != 200 or not isinstance(r, dict):
+                self.seen = None
+            elif r.get("changed") is True:
+                self.nudged.set()
+                return
+
+    def power_status(self, asleep=False) -> dict:
+        from .lend import lan_ip
+        return {**power.info(lan_ip()), **({"asleep": True} if asleep else {}), **({"stays": self.sleeper.why} if self.sleeper.why else {})}
+
+    def maybe_sleep(self) -> bool:
+        """No work now: back to sleep, when the hub allows it and nothing speaks against it."""
+        if self.awake.needed or self.awake.working:
+            self.sleeper.worked()
+            return False
+        scan = (self.app_status() or {}).get("scan")
+        if self.awake.status == keepawake.KEPT or not self.sleeper.due(
+                sending=bool(self.lender and self.lender.serving) or any(t.is_alive() for t in self.lend_uploads.values()),
+                scanning=bool(isinstance(scan, dict) and scan.get("running"))):
+            return False
+        say("no more work: this computer goes to sleep")
+        self.heartbeat(asleep=True)             # so the hub shows it as asleep, not as gone. It may also have news
+        if self.sleeper.hub is None or self.awake.needed or self.command:
+            self.heartbeat()
+            return False
+        slept = self.sleeper.go()
+        alive()
+        say("awake again" if slept else f"couldn't sleep: {self.sleeper.why}")
+        self.heartbeat()
+        return slept
 
     def stop(self) -> None:
         self.stopping = True
@@ -682,7 +730,9 @@ class Worker:
                 return
             if self.update_now():           # between any two jobs, so a busy worker still updates
                 return
-            if not job:
+            if job:
+                self.sleeper.worked()
+            elif not self.maybe_sleep():
                 self.pause(IDLE_POLL_SEC)
 
     def do_command(self) -> bool:
@@ -721,6 +771,8 @@ class Worker:
     def pause(self, seconds: float) -> None:
         for _ in range(int(seconds)):
             alive()                         # waiting on purpose is not being stuck
+            if self.nudged.is_set():
+                self.nudged.clear(); break
             if self.stopping or self.command or any(os.path.exists(wpath(f)) for f in ("STOP", "RESTART", "UPDATE")):
                 break
             time.sleep(1)

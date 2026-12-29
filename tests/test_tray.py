@@ -161,6 +161,82 @@ def test_the_watchdog_starts_it_and_makes_way_for_updates(work, monkeypatch):
     assert did == ["quit", "stop others", "install", "start"]
 
 
+def _broken(how, monkeypatch):
+    """The icon, failing in every way we can think of (with real processes where there is one)."""
+    monkeypatch.setattr(tray, "possible", lambda: "")
+    monkeypatch.setattr(tray.shutil, "which", lambda n: None)
+    code = {"crashes at once": "import os; os.abort()", "ends with an error": "raise SystemExit(3)",
+            "hangs": "import time; time.sleep(30)"}.get(how)
+    if code:
+        monkeypatch.setattr("reelsift.app._cmd", lambda *a: [sys.executable, "-c", code])
+    elif how == "code doesn't load":
+        import reelsift
+        monkeypatch.delattr(reelsift, "tray")
+        monkeypatch.setitem(sys.modules, "reelsift.tray", None)
+    elif how == "can't be started":
+        monkeypatch.setattr("reelsift.app._cmd", lambda *a: ["/nonexistent/python"])
+    elif how == "starting it hangs":
+        monkeypatch.setattr(tray, "_start", lambda: time.sleep(30))
+    elif how == "raises":
+        monkeypatch.setattr(tray, "start", lambda: 1 / 0)
+        monkeypatch.setattr(tray, "ask_quit", lambda: 1 / 0)
+
+
+BROKEN = ["crashes at once", "ends with an error", "hangs", "code doesn't load", "can't be started",
+          "starting it hangs", "raises"]
+
+
+@pytest.fixture
+def processes(monkeypatch):
+    """Stops whatever the broken icons left running."""
+    import subprocess
+    made, real = [], subprocess.Popen
+
+    def popen(*a, **k):
+        p = real(*a, **k); made.append(p); return p
+    monkeypatch.setattr("reelsift.app.subprocess.Popen", popen)
+    yield made
+    for p in made:
+        if p.poll() is None:
+            p.kill()
+        p.wait(10)
+
+
+@pytest.mark.parametrize("how", BROKEN)
+def test_a_broken_icon_never_stops_or_delays_the_worker(work, monkeypatch, processes, how):
+    """The real watchdog with a real child: it starts at once, is started again after a crash, and ends cleanly."""
+    runs = work / "runs"
+    child = (f"import os, time; f = open({str(runs)!r}, 'a'); f.write(repr(time.time()) + chr(10)); f.close(); "
+             f"os._exit(1 if len(open({str(runs)!r}).readlines()) < 2 else 0)")
+    monkeypatch.setattr(watchdog, "child_cmd", lambda: [sys.executable, "-c", child])
+    monkeypatch.setattr(watchdog.Watchdog.__init__, "__defaults__", (None, (0,), time.time, time.sleep))
+    monkeypatch.setattr(watchdog, "send_outbox", lambda *a: 0)
+    _broken(how, monkeypatch)
+    began = time.time()
+    watchdog.main()
+    times = [float(x) for x in runs.read_text().split()]
+    assert len(times) == 2                                  # crashed once, started again, then stopped cleanly
+    assert times[0] - began < 10 and time.time() - began < 20
+
+
+@pytest.mark.parametrize("how", BROKEN)
+def test_a_broken_icon_never_stops_an_update(work, monkeypatch, processes, how):
+    did = []
+    monkeypatch.setattr("reelsift.selfupdate.stop_others", lambda: did.append("stop others") or [])
+    monkeypatch.setattr("reelsift.selfupdate.apply", lambda v: did.append("install") or True)
+    _broken(how, monkeypatch)
+    began = time.time()
+    assert watchdog.Watchdog(cmd=["x"]).update("9.9.9") == watchdog.RESTART
+    assert did == ["stop others", "install"] and time.time() - began < 10
+
+
+def test_an_icon_that_wont_leave_holds_an_update_up_for_seconds_only(work, monkeypatch):
+    monkeypatch.setattr(tray, "_pid", lambda: 12345)        # there, and deaf
+    began = time.time()
+    tray.ask_quit(wait=1)
+    assert 0.9 < time.time() - began < 5
+
+
 @pytest.mark.parametrize("state", list(tray.COLOURS))
 @pytest.mark.parametrize("size", [16, 20, 32])
 def test_the_picture(state, size):

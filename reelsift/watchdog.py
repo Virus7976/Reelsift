@@ -249,6 +249,15 @@ def console_ok() -> bool:
         return False
 
 
+def tray_icon(do: str) -> None:
+    """tray.start or tray.ask_quit. Whatever is wrong with the icon, even its code not loading, stays in here."""
+    try:
+        from . import tray
+        getattr(tray, do)()
+    except Exception as e:  # noqa: BLE001
+        say(f"watchdog: no tray icon ({do}: {type(e).__name__}: {e}); work goes on")
+
+
 # ---- the watchdog itself
 def child_cmd() -> list[str]:
     from .autostart import _cmd
@@ -406,16 +415,16 @@ class Watchdog:
     def update(self, version: str):
         """Install `version` with no worker and no other Reelsift program running; start the others again either
         way. RESTART when it's installed, else "again"."""
-        from . import selfupdate, tray
+        from . import selfupdate
         if not version:
             return "again"
-        tray.ask_quit()                     # it leaves by itself, so no dead icon stays behind
+        tray_icon("ask_quit")               # it leaves by itself, so no dead icon stays behind
         saved = selfupdate.stop_others()
         try:
             ok = selfupdate.apply(version)
         finally:
             selfupdate.start_again(saved)
-            tray.start()                    # a second one (the new watchdog starts it too) finds the first and leaves
+            tray_icon("start")              # a second one (the new watchdog starts it too) finds the first and leaves
         return RESTART if ok else "again"
 
     def park(self, hub=None):
@@ -481,8 +490,7 @@ def main() -> None:
     if not lock.acquire():
         print("The worker is already running on this computer (`reelsift worker status` shows it)."); return
     try:
-        from . import tray
-        tray.start()                        # the icon on this computer: its own process, and never our problem
+        tray_icon("start")                  # the icon on this computer: its own process, and never our problem
         send_outbox()                       # anything left from last time
         code = Watchdog().run()
     finally:

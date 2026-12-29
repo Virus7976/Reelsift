@@ -505,6 +505,10 @@ class Cancelled(Exception):
     """The hub took the job back (the NAS is doing it, or it was given to someone else)."""
 
 
+class NotSmaller(Exception):
+    """The copy won't be (enough) smaller than the original. Not a RuntimeError: encoding it another way won't help."""
+
+
 class Worker:
     def __init__(self):
         k = load_key()
@@ -990,7 +994,11 @@ class Worker:
                 self.fetch_original(job, src)
             t1 = time.time()
             _rm_quiet(out)
+            # a hub before 0.33.0 doesn't say how big a copy may be: this is what it accepts
+            job.setdefault("max_bytes", int(job["size"] * 1.1) + 16 * 1024 ** 2)
             self.encode(job, src, out)
+            if os.path.getsize(out) > job["max_bytes"]:
+                raise NotSmaller(self.wont_shrink(job, os.path.getsize(out), 100))
             t2 = time.time()
             body = self.own().checks(job, src, out)
             body["times"] = {**({} if own else {"download": round(t1 - t0)}), "encode": round(t2 - t1),
@@ -1059,6 +1067,19 @@ class Worker:
             say(f"couldn't send an original to the hub: {type(e).__name__}: {e}")
 
     # ---- encode (low priority, frozen while a game runs)
+    @staticmethod
+    def wont_shrink(job, written: int, pct: float) -> str:
+        """Why this copy will be no use because of its size, or "" to go on. Only for jobs that say how big it may get."""
+        most, size = job.get("max_bytes"), job.get("size") or 0
+        if not most:
+            return ""
+        if written > most:
+            return f"{written / 1e6:.0f} MB at {pct:.0f}%, and only {most / 1e6:.0f} MB would be worth keeping"
+        # Quiet parts can still follow, so early on it has to be well over the original, not just a little.
+        if (pct >= 25 and written * 100 / pct > size * 1.25) or (pct >= 50 and written * 100 / pct > size * 1.1):
+            return f"about {written / pct / 1e4:.0f} MB in the end, from an original of {size / 1e6:.0f} MB"
+        return ""
+
     def encode(self, job, src, out) -> None:
         """The hub's command first (it decodes on the graphics card where it can), then its CPU-decode fallback."""
         try:
@@ -1091,7 +1112,7 @@ class Worker:
             ps = psutil.Process(p.pid)
         except Exception:
             ps = None; pause = False; hs["back_off"] = False
-        errs, pct = [], [0.0]
+        errs, pct, written = [], [0.0], [0]
         reader = threading.Thread(target=lambda: errs.extend([x for x in p.stderr.read().splitlines() if x.strip()][-20:]), daemon=True)
         reader.start()
 
@@ -1103,6 +1124,11 @@ class Worker:
                         pct[0] = min(99.0, int(line.split("=", 1)[1]) / 1e6 / dur * 100)
                     except ValueError:
                         pass
+                elif line.startswith("total_size="):
+                    try:
+                        written[0] = int(line.split("=", 1)[1])
+                    except ValueError:
+                        pass                    # "N/A" before the first frame
         threading.Thread(target=read_progress, daemon=True).start()
         paused, clear_since, last, held, why = False, None, 0.0, False, ""
         try:
@@ -1132,6 +1158,12 @@ class Worker:
                         ps.resume(); paused = False
                         if why != "someone is using this computer":
                             say(f"job {jid}: game closed - encoding again")
+                big = self.wont_shrink(job, written[0], pct[0])
+                if big:
+                    if paused:
+                        ps.resume()
+                    p.terminate()
+                    raise NotSmaller(big)
                 if paused:
                     alive()                 # held for a game on purpose: not stuck
                 if time.time() - last > PROGRESS_SEC:
@@ -1183,7 +1215,7 @@ class Worker:
                 f.seek(sent)
                 data = f.read(CHUNK)
                 code, r = self.hub.call("PUT", f"{job['result']}?offset={sent}", data=data,
-                                        headers={"Content-Type": "application/octet-stream"}, timeout=600)
+                                        headers={"Content-Type": "application/octet-stream"}, timeout=180)
                 if code == 0 or code >= 500:
                     tries += 1
                     if tries > 20:
@@ -1279,8 +1311,8 @@ class Worker:
             self.heartbeat()                    # the hub gives no batches until a check-in says photos are fine again
 
     def count_failed(self, e: Exception) -> None:
-        """A video failed here (not: this worker was stopped)."""
-        if not self.stopping:
+        """A video failed here (not: this worker was stopped, or the copy only grew, which is the video's doing)."""
+        if not self.stopping and not isinstance(e, NotSmaller):
             self.health.bad("network" if health.is_network(e) else "video", f"{type(e).__name__}: {e}")
 
     def stream_options(self) -> dict:

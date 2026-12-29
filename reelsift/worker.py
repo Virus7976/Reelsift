@@ -39,7 +39,7 @@ import urllib.request
 
 from . import __version__, power, rotation, selfupdate
 from .config import cfg, expand
-from . import health, hubsettings, keepawake, watchdog
+from . import health, hubsettings, keepawake, status as nowfile, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
@@ -514,6 +514,7 @@ class Worker:
         k = load_key()
         if not k.get("token"):
             raise SystemExit("Not joined to a hub yet: reelsift worker enroll --hub URL --code CODE")
+        self.now = nowfile.Now()    # what we're doing, for the tray icon on this computer
         self.hub = Hub(k["hub"], k["token"])
         self.hub.stopping = lambda: self.stopping
         self.encoders = find_encoders()
@@ -546,19 +547,27 @@ class Worker:
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
     def heartbeat(self, asleep=False) -> None:
         st, why = state()
-        part = hubsettings.heartbeat_part(load_key())
+        k = load_key()
+        part = hubsettings.heartbeat_part(k)
+        app = self.app_status()
         looks = self.analyse if part["settings"]["analyse"] and not self.health.photos_wait() else None    # "look at photos" off, or it keeps failing: no batches
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
-                                          "app": self.app_status(), "power": self.power_status(asleep), "health": self.health.report(),
+                                          "app": app, "power": self.power_status(asleep), "health": self.health.report(),
                                           **({"lend": self.lender.status()} if self.lender else {}),
                                           **({"problem": self.problem} if self.problem else {})},
                                  **part, **({"batch": self.batch} if self.batch else {})},
                                 wait_busy=False)
+        scan = (app or {}).get("scan")
+        self.now.checked_in(code, (r or {}).get("error") if isinstance(r, dict) else "", st, why, part["settings"],
+                            k.get("name"), scan.get("line") or "Scanning" if isinstance(scan, dict) and scan.get("running") else "",
+                            selfupdate.status() if cfg()["worker"]["auto_update"] else "")
         if code == 200 and isinstance(r, dict):
             settle(r, part.get("changes"))
+            k = load_key()
+            self.now.switches(k.get("paused"), k.get("editing"))
             if r.get("batch_gone") and r.get("batch_gone") == self.batch:
                 self.batch_gone = self.batch    # do_batch and fetch stop at their next step
             self.want = r.get("reelsift")
@@ -694,7 +703,8 @@ class Worker:
             alive()
             if os.path.exists(wpath("STOP")):
                 _remove(wpath("STOP"))      # done with it: the next start (or sign-in) must not stop again
-                say("STOP found - stopping"); break
+                say("STOP found - stopping")
+                self.now.stopped("Stopped on this computer."); break
             if os.path.exists(wpath("RESTART")):
                 _remove(wpath("RESTART"))
                 if self.restart("asked from this computer (reelsift worker restart)"):
@@ -720,7 +730,11 @@ class Worker:
                 if job and job.get("kind") == "analyse":
                     self.do_batch(job)
                 elif job and job.get("kind") == "local_scan":
-                    self.own().scan(job, drives())
+                    self.now.job("scan")
+                    try:
+                        self.own().scan(job, drives())
+                    finally:
+                        self.now.clear()
                 elif job and job.get("kind") == "local_encode":
                     self.do_local(job)
                 elif job and job.get("kind") == "dest_encode":
@@ -862,6 +876,7 @@ class Worker:
     def do_local(self, job: dict) -> None:
         L = self.own()
         self.awake.work_started()
+        self.now.job("own", job["path"], size=job["size"])
         try:
             L.encode(job, drives())
         except Cancelled:
@@ -880,6 +895,7 @@ class Worker:
                     L.fail(job, msg)
         finally:
             self.awake.work_ended()
+            self.now.clear()
 
     def _local_forget(self, job: dict) -> None:
         L = self.own()
@@ -896,12 +912,14 @@ class Worker:
         out = os.path.join(d, f"{jid}-out{job['ext']}")
         say(f"job {jid}: {job['src_name']} ({job.get('reason', '')}) with {job['encoder']}")
         self.awake.work_started()
+        self.now.job("hub", job["src_name"], size=job["src_size"])
         t0 = time.time()
         try:
             self.download(job, src)
             self.encode(job, src, out)
             size = self.upload(job, out)
             self.health.good("video")
+            self.now.done("ok", before=job["src_size"], after=size)
             say(f"job {jid}: done, {job['src_size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
             say(f"job {jid}: the hub took it back")
@@ -912,6 +930,7 @@ class Worker:
             self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/fail", {"error": msg[:400]})
         finally:
             self.awake.work_ended()
+            self.now.clear()
             for p in (src, out):
                 try:
                     os.remove(p)
@@ -919,6 +938,7 @@ class Worker:
                     pass
 
     def progress(self, jid, pct, phase, url=None, move=None) -> None:
+        self.now.progress(pct, phase, (move or {}).get("rate"))
         code, r = self.hub.call("POST", url or f"/api/v1/worker/jobs/{jid}/progress",
                                 {"percent": pct, "phase": phase, **({"move": move} if move else {})},
                                 wait_busy=False)    # never hold up an encode for a progress note
@@ -983,6 +1003,7 @@ class Worker:
         say(f"helping job {jid}: {os.path.basename(job['path'].replace(chr(92), '/'))} "
             f"({'here' if own else job.get('from', 'another computer')}, {job.get('reason', '')}) with {job['encoder']}")
         self.awake.work_started()
+        self.now.job("own" if own else "help", job["path"], "" if own else job.get("from") or "", job["size"])
         t0 = time.time()
         try:
             if own:
@@ -1005,6 +1026,7 @@ class Worker:
                              "check": round(time.time() - t2)}
             size = self.upload(job, out, extra={"checks": body})
             self.health.good("video")
+            self.now.done("ok", before=job["size"], after=size)
             say(f"helping job {jid}: done, {job['size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
             say(f"helping job {jid}: the hub took it back")
@@ -1015,6 +1037,7 @@ class Worker:
             self.hub.call("POST", job["fail"], {"error": msg[:400]})
         finally:
             self.awake.work_ended()
+            self.now.clear()
             _rm_quiet(out)
             if not own:
                 _rm_quiet(src)
@@ -1247,6 +1270,7 @@ class Worker:
         say(f"batch {jid}: looking at {len(files)} {'file' if len(files) == 1 else 'files'}")
         self.batch, self.batch_gone = jid, None
         self.awake.work_started()
+        self.now.job("photos")
         t0, done, nfaces = time.time(), 0, 0
         try:
             if self.analyser is None:
@@ -1283,6 +1307,7 @@ class Worker:
                     if "error" in body:
                         say(f"batch {jid}: {f['name']}: {body['error']}")
                     done += 1
+                    self.now.progress(done / len(files) * 100, "photos")
                     alive(force=True)
                 finally:
                     try:
@@ -1292,6 +1317,7 @@ class Worker:
             say(f"batch {jid}: {done} looked at, {nfaces} faces, in {time.time() - t0:.0f}s")
             if done:
                 self.health.good("photos")
+                self.now.done("ok", count=done)
         except Cancelled:
             say(f"batch {jid}: the hub took it back")
             return
@@ -1301,10 +1327,12 @@ class Worker:
         except Exception as e:  # noqa: BLE001 - the models wouldn't load, say: the rest goes back to the hub
             say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
             self.health.bad("photos", f"{type(e).__name__}: {e}")
+            self.now.done("failed", f"{type(e).__name__}: {e}")
             if self.health.photos_wait():
                 say(f"looking at photos failed {self.health.row['photos']} times in a row: trying again in {(self.health.photos_until - time.time()) / 60:.0f} minutes")
         finally:
             self.awake.work_ended()
+            self.now.clear()
             self.batch = None
         self.hub.call("POST", job["done"])
         if self.health.photos_wait():
@@ -1312,6 +1340,11 @@ class Worker:
 
     def count_failed(self, e: Exception) -> None:
         """A video failed here (not: this worker was stopped, or the copy only grew, which is the video's doing)."""
+        if not self.stopping:
+            if isinstance(e, NotSmaller):
+                self.now.done("skipped", "Left as it is: a copy wouldn't be smaller")
+            else:
+                self.now.done("failed", f"{type(e).__name__}: {e}")
         if not self.stopping and not isinstance(e, NotSmaller):
             self.health.bad("network" if health.is_network(e) else "video", f"{type(e).__name__}: {e}")
 

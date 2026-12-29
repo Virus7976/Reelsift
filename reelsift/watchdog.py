@@ -32,7 +32,7 @@ import time
 import traceback
 import uuid
 
-from . import __version__
+from . import __version__, status
 from .util import NO_WINDOW, WINDOWS, log, wpath
 
 RESTART = 75                # "start me again" (restart, or an update installed new code)
@@ -230,6 +230,7 @@ def run_child() -> None:
     except SystemExit as e:
         if isinstance(e.code, str):         # a reason to stop for good: tell the hub, don't start again
             say(e.code)
+            status.note_stopped(e.code)
             write_report("fatal", e.code, logs_text())
             mark_reported()
             send_outbox()
@@ -335,6 +336,8 @@ class Watchdog:
                 say(f"watchdog: starting the worker again in {wait} s")
             else:
                 say(f"watchdog: the worker stopped unexpectedly (exit code {code}); starting it again in {wait} s")
+            status.note_stopped("It was stuck." if code == STALLED else "It stopped unexpectedly. The log says more.",
+                                again_at=time.time() + wait)
             if not self.wait_before_next(wait):
                 return 0
 
@@ -393,6 +396,7 @@ class Watchdog:
         msg = (f"stopped after {len(self.crashes)} crashes within an hour. From the hub: Restart tries again, "
                "Update now installs the version the hub asks for (an older one to go back)")
         self.parked_why = msg
+        status.note_stopped(msg[0].upper() + msg[1:])
         say("watchdog: " + msg)
         write_report("gave_up", msg, logs_text())
         send_outbox()
@@ -402,14 +406,16 @@ class Watchdog:
     def update(self, version: str):
         """Install `version` with no worker and no other Reelsift program running; start the others again either
         way. RESTART when it's installed, else "again"."""
-        from . import selfupdate
+        from . import selfupdate, tray
         if not version:
             return "again"
+        tray.ask_quit()                     # it leaves by itself, so no dead icon stays behind
         saved = selfupdate.stop_others()
         try:
             ok = selfupdate.apply(version)
         finally:
             selfupdate.start_again(saved)
+            tray.start()                    # a second one (the new watchdog starts it too) finds the first and leaves
         return RESTART if ok else "again"
 
     def park(self, hub=None):
@@ -475,6 +481,8 @@ def main() -> None:
     if not lock.acquire():
         print("The worker is already running on this computer (`reelsift worker status` shows it)."); return
     try:
+        from . import tray
+        tray.start()                        # the icon on this computer: its own process, and never our problem
         send_outbox()                       # anything left from last time
         code = Watchdog().run()
     finally:

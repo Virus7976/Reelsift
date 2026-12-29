@@ -22,6 +22,7 @@ HELP = """\
   reelsift run                     all of it, unattended: import, scan, describe, file what you already kept
   reelsift status | export | search "text" | doctor | models | autostart on|off
   reelsift worker [start | stop | restart | status | pause | resume]
+  reelsift tray [hide]             the icon by the clock: what the worker is doing on this computer
 """
 
 
@@ -228,6 +229,17 @@ def cmd_worker(a):
         watchdog.run_child() if watchdog.watched() else watchdog.main()
 
 
+def cmd_tray(a):
+    from . import tray
+    if a.serve:
+        tray.run()
+    elif a.action == "hide":
+        tray.hide(); tray.ask_quit()
+        print("The icon is hidden until you sign in again (`reelsift tray` brings it back). Work goes on.")
+    else:
+        print(tray.show())
+
+
 def cmd_lan(a):
     from . import lend
     if a.action == "allow":
@@ -359,6 +371,10 @@ def main(argv=None):
     s.add_argument("--hub", help="the hub's address, e.g. https://hub.example.com"); s.add_argument("--code", help="one-time code from the hub")
     s.add_argument("--name", help="what this computer is called on the hub (default: its name)")
     s.add_argument("--once", action="store_true", help="one job, then stop"); s.set_defaults(fn=cmd_worker)
+    s = sub.add_parser("tray", help="the icon by the clock that shows what the worker is doing here (hide: not until "
+                                    "the next sign-in)")
+    s.add_argument("action", choices=["show", "hide"], nargs="?", default="show")
+    s.add_argument("--serve", action="store_true", help=argparse.SUPPRESS); s.set_defaults(fn=cmd_tray)
     s = sub.add_parser("lan", help="let other computers on the home network reach Reelsift here (Windows: one "
                                    "admin prompt, once)")
     s.add_argument("action", choices=["allow", "status"], nargs="?", default="status"); s.set_defaults(fn=cmd_lan)

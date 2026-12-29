@@ -120,6 +120,8 @@ auto_update = true      # install the Reelsift version the hub asks for (from Gi
 local_files = true        # let the hub shrink videos in folders picked for this computer (after its owner approves)
 lend = true              # serve an original to another worker on the home network when the hub signed a ticket for it
                           # (page port + 1), so they can help compress a full PC
+tray = true             # an icon by the clock that shows what the worker is doing here (Windows, and Linux
+                        # desktops with tray icons); it starts with the worker
 
 [people]
 known = "~/Reelsift/People"        # one folder per person with a few photos; matching groups are named for you

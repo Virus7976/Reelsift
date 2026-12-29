@@ -31,6 +31,7 @@ class Hub:
         self.calls, self.posted, self.trees, self.done, self.fails, self.checks, self.asked = [], [], [], {}, {}, {}, {}
         self.check_ok = True
         self.tree_wanted = False
+        self.times, self.times_code, self.times_cancel = {}, 200, False
         self.asks = []
         self.down = False               # done reports fail (the hub isn't answering)
         hub = self
@@ -66,6 +67,9 @@ class Hub:
                 if p.endswith("/scanned"):
                     hub.scanned = True; return self.reply(200, {"ok": True})
                 fid = p.split("/")[-2] if "/local/files/" in p else None
+                if p.endswith("/times"):
+                    hub.times[fid] = b
+                    return self.reply(hub.times_code, {"ok": True, "cancel": hub.times_cancel})
                 if p.endswith("/progress"):
                     return self.reply(200, {"cancel": False})
                 if p.endswith("/check"):
@@ -298,6 +302,64 @@ def test_put_back_then_empty(pc):
     assert pc.hub.asked["2"]["ok"] and not held.exists()
     assert not (pc.D / "_media_holding" / "Videos" / "2024").exists()  # empty folders tidied
     assert (pc.D / "_media_holding").exists()
+
+
+def test_an_ask_it_does_not_know_is_refused(pc):
+    pc.hub.jobs.append(pc.job())
+    pc.fresh().loop(once=True)
+    held = pc.D / "_media_holding" / "Videos" / "2024" / "party.mp4"
+    L = pc.fresh().own()
+    L.asks = [{"id": 1, "do": "something new", "path": str(pc.video), "new_path": str(pc.video), "held": str(held),
+               "size": os.path.getsize(held)}]
+    L.do_asks(pc.drives)
+    assert not pc.hub.asked["1"]["ok"] and sha(held) == pc.orig
+
+
+def times_job(*files):
+    return {"kind": "local_times", "run_id": 1, "result": "/api/v1/worker/local/files/{file_id}/times",
+            "files": [{"id": i, "path": str(p), "size": size, "mtime": mtime, "duration": 2} for i, p, size, mtime in files]}
+
+
+def test_the_picture_times_of_originals(pc, monkeypatch):
+    """It says when each picture is shown, and touches nothing."""
+    st = os.stat(pc.video)
+    bad = pc.D / "Videos" / "broken.mp4"
+    bad.write_bytes(b"not a video")
+    b = os.stat(bad)
+    before = sorted(os.path.join(d, f) for d, _, fs in os.walk(pc.D) for f in fs)
+    pc.hub.jobs.append(times_job((1, pc.video, st.st_size, st.st_mtime), (2, pc.video, st.st_size + 1, st.st_mtime),
+                                 (3, pc.D / "gone.mp4", 5, 0), (4, bad, b.st_size, b.st_mtime)))
+    w = pc.fresh()
+    w.loop(once=True)
+    t = pc.hub.times["1"]["times"]
+    assert len(t) == localjobs.count_packets(str(pc.video), 60) and t == sorted(t) and all(type(x) is int for x in t)
+    assert [round(x / 1e6, 3) for x in t] == [round(x, 3) for x in localjobs.frame_times(str(pc.video), 60)]
+    assert "changed" in pc.hub.times["2"]["error"] and "isn't there" in pc.hub.times["3"]["error"] and pc.hub.times["4"]["error"]
+    assert sorted(os.path.join(d, f) for d, _, fs in os.walk(pc.D) for f in fs) == before
+    assert sha(pc.video) == pc.orig and os.stat(pc.video).st_mtime == st.st_mtime
+    assert w.now.d["job"] is None and w.now.d["recent"][0]["count"] == 4
+
+
+def test_picture_times_stop_when_asked(pc, monkeypatch):
+    st = os.stat(pc.video)
+    two = times_job(*((i, pc.video, st.st_size, st.st_mtime) for i in (1, 2)))
+    pc.hub.times_cancel = True                                  # stopped on the hub
+    pc.hub.jobs.append(two)
+    pc.fresh().loop(once=True)
+    assert set(pc.hub.times) == {"1"}
+    pc.hub.times.clear(); pc.hub.times_cancel = False
+    w = pc.fresh()
+    assert w.own().times(two, lambda: False) == 0 and not pc.hub.times       # a game, a pause, stopping
+    answers = iter([True, False])                               # and in the middle of a long file
+    monkeypatch.setattr(localjobs, "_times_cmd", lambda p: ["sleep", "30"] if os.name != "nt" else ["ping", "-n", "30", "127.0.0.1"])
+    assert w.own().times(two, lambda: next(answers, False)) == 0 and not pc.hub.times
+
+
+def test_picture_times_the_hub_refuses_are_not_sent_forever(pc):
+    st = os.stat(pc.video)
+    pc.hub.times_code = 422
+    with pytest.raises(RuntimeError):
+        pc.fresh().own().times(times_job((1, pc.video, st.st_size, st.st_mtime)))
 
 
 def test_switched_off_here(pc):

@@ -758,6 +758,8 @@ class Worker:
                         self.own().scan(job, drives())
                     finally:
                         self.now.clear()
+                elif job and job.get("kind") == "local_times":
+                    self.do_times(job)
                 elif job and job.get("kind") == "local_encode":
                     self.do_local(job)
                 elif job and job.get("kind") == "dest_encode":
@@ -895,6 +897,20 @@ class Worker:
             L = self.own()
             L.asks, self.local_asks = self.local_asks, []
             L.do_asks(drives())
+
+    def do_times(self, job: dict) -> None:
+        """When each picture of this computer's own videos is shown, for the hub to compare with its copies. Only reads."""
+        n = len(job["files"])
+        say(f"comparing copies: reading the picture times of {n} original{'s' if n != 1 else ''} (read-only)")
+        self.awake.work_started()
+        self.now.job("times")
+        try:
+            done = self.own().times(job, lambda: not self.stopping and state()[0] == "available" and self.local_on())
+            if done:
+                self.now.done("ok", count=done)
+        finally:
+            self.awake.work_ended()
+            self.now.clear()
 
     def do_local(self, job: dict) -> None:
         L = self.own()

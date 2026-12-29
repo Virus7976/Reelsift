@@ -206,6 +206,8 @@ def test_linux_answers_the_desktop(now):
     call("/MenuBar", tl.MENU, "Event", "isvu", (by_text["Show status"], "clicked", ("s", ""), 0))
     call("/StatusNotifierItem", tl.ITEM, "Activate", "ii", (0, 0))
     assert did == ["window", "window"]
+    call("/MenuBar", tl.MENU, "Event", "isvu", (by_text["Nothing to do right now"], "clicked", ("s", ""), 0))
+    assert did.pop() == "window" and len(did) == 2
     # the menu changes under the pointer: "Pause work" is still that number, or nothing
     now.job("own", "a_b.mp4"); now.switches(True, False); icon.refresh()
     call("/MenuBar", tl.MENU, "Event", "isvu", (by_text["Pause work"], "clicked", ("s", ""), 0))

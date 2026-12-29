@@ -17,7 +17,7 @@ WNDPROC = ctypes.WINFUNCTYPE(LRESULT, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 WM_DESTROY, WM_CLOSE, WM_NULL, WM_TIMER, WM_LBUTTONUP, WM_RBUTTONUP, WM_ICON = 2, 0x10, 0, 0x113, 0x202, 0x205, 0x8001
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF = 1 | 2 | 4                 # message, icon, tip
-MF_DISABLED, MF_SEPARATOR = 2, 0x800
+MF_SEPARATOR = 0x800
 TPM = 0x2 | 0x80 | 0x100        # right button too, no messages, return the choice
 
 
@@ -148,7 +148,7 @@ class Icon:
             if what == "-":
                 AppendMenu(h, MF_SEPARATOR, 0, None)
             else:
-                AppendMenu(h, 0 if what else MF_DISABLED, i, text.replace("&", "&&"))
+                AppendMenu(h, 0, i, text.replace("&", "&&"))
             if what == "window":
                 SetMenuDefaultItem(h, i, 0)
         at = w.POINT()
@@ -157,8 +157,8 @@ class Icon:
         n = TrackPopupMenu(h, TPM, at.x, at.y, 0, self.hwnd, None)
         PostMessage(self.hwnd, WM_NULL, 0, 0)
         DestroyMenu(h)
-        if n and items[n - 1][0] not in ("", "-"):
-            self.model.do(items[n - 1][0])
+        if n and items[n - 1][0] != "-":
+            self.model.do(items[n - 1][0] or "window")  # the lines that tell something (greyed out they're hard to read)
 
 
 def _fit(text: str) -> str:

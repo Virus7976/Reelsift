@@ -93,7 +93,7 @@ class Icon:
         what, text = self.items[i]
         if what == "-":
             return {"type": ("s", "separator"), "visible": ("b", True)}
-        return {"label": ("s", text.replace("_", "__")), "enabled": ("b", bool(what)), "visible": ("b", True)}
+        return {"label": ("s", text.replace("_", "__")), "enabled": ("b", True), "visible": ("b", True)}
 
     def answer(self, m) -> None:
         h = m.header.fields
@@ -136,8 +136,8 @@ class Icon:
             self.model.do(do)
 
     def clicked(self, i: int, event: str) -> str | None:
-        what = self.items.get(i, ("",))[0] if event == "clicked" else ""
-        return what if what in IDS else None
+        what = self.items[i][0] if event == "clicked" and i in self.items else "-"
+        return None if what == "-" else what or "window"
 
     # ---- telling the desktop
     def signal(self, path: str, iface: str, name: str, sig=None, body=()) -> None:

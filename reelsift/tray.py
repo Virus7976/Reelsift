@@ -194,7 +194,7 @@ def png(state: str, size: int) -> bytes:
 
 # ---------- what to show, and what the menu does ----------
 def menu(v: dict) -> list[tuple[str, str]]:
-    """[(what it does, text)]: "" for a line that only tells something, "-" for a divider."""
+    """[(what it does, text)]: "" for a line that tells something (it opens the window), "-" for a divider."""
     j, out = v["job"], []
     head = v["title"]
     if j and j["pct"] is not None and head == j["what"]:

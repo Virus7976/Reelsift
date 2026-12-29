@@ -34,6 +34,16 @@ MODEL_FILES = {
 }
 
 
+def _quiet(av):
+    """No messages from FFmpeg. Not set_level(PANIC): PyAV then still passes every error to Python, and a decoder thread
+    reporting one while its video is being closed waits for Python's lock, which the closing holds: the whole program
+    freezes (#102)."""
+    if int(av.__version__.split(".")[0]) >= 13:
+        av.logging.set_level(None)
+    else:                               # before 13 there is no "none": FFmpeg's own handler, which doesn't need Python
+        av.logging.restore_default_callback()
+
+
 def _imports():
     global cv2, av, Image, ImageOps, ExifTags, ort
     import av  # noqa: F811
@@ -45,7 +55,7 @@ def _imports():
         pillow_heif.register_heif_opener()
     except ImportError:
         pass
-    av.logging.set_level(av.logging.PANIC)
+    _quiet(av)
 
 
 try:

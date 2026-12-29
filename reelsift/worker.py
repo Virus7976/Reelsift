@@ -37,7 +37,7 @@ import traceback
 import urllib.error
 import urllib.request
 
-from . import __version__, selfupdate
+from . import __version__, rotation, selfupdate
 from .config import cfg, expand
 from . import hubsettings, keepawake, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
@@ -380,8 +380,23 @@ def gpu_numbers(line: str) -> dict:
     return out
 
 
+_FFMPEG = {}
+
+
+def ffmpeg_version() -> str:
+    """Which ffmpeg is here, asked once: what a computer can and can't do often depends on it."""
+    ff = find_tool("ffmpeg")
+    if ff and ff not in _FFMPEG:
+        try:
+            r = subprocess.run([ff, "-version"], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout
+            _FFMPEG[ff] = r.split("Copyright")[0].replace("ffmpeg version", "").strip()[:80]
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    return _FFMPEG.get(ff, "")
+
+
 def caps(encoders: list[str], analyse: dict | None = None) -> dict:
-    c = {"encoders": encoders, "gpu": gpu_name(), "os": f"{platform.system()} {platform.release()}",
+    c = {"encoders": encoders, "ffmpeg": ffmpeg_version(), "gpu": gpu_name(), "os": f"{platform.system()} {platform.release()}",
          "scratch_free": shutil.disk_usage(scratch()).free, "app": version()}
     if analyse:
         c["analyse"] = analyse
@@ -1011,7 +1026,8 @@ class Worker:
         except Exception:
             ps = None; pause = False; hs["back_off"] = False
         errs, pct = [], [0.0]
-        threading.Thread(target=lambda: errs.extend(p.stderr.read().splitlines()[-20:]), daemon=True).start()
+        reader = threading.Thread(target=lambda: errs.extend([x for x in p.stderr.read().splitlines() if x.strip()][-20:]), daemon=True)
+        reader.start()
 
         def read_progress():
             for line in p.stdout:
@@ -1074,7 +1090,11 @@ class Worker:
         if self.stopping:
             raise RuntimeError("stopping")
         if p.returncode != 0 or not os.path.exists(out):
-            raise RuntimeError("ffmpeg failed: " + " | ".join(errs[:2] + errs[2:][-2:])[:400])     # the first lines say why
+            reader.join(10)                     # ffmpeg is gone, but what it said may still be on its way
+            why = " | ".join(errs[:2] + errs[2:][-2:]) or f"it said nothing, exit code {p.returncode & 0xFFFFFFFF:#x}"
+            raise RuntimeError(f"ffmpeg failed: {why}"[:400])       # the first lines say why
+        if "-noautorotate" in args and rotation.keep(src, out):
+            say(f"job {jid}: this ffmpeg left out the rotation; put back from the original")
 
     # ---- upload in pieces (resumes from what the hub already has)
     def upload(self, job, path, extra: dict | None = None) -> int:

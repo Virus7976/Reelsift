@@ -32,6 +32,15 @@ shared list of what is planned, what is being done, and by whom. Keep it current
 - Stopping before it is done: comment what is done, what is left, and where it is (branch, commit).
   Then remove `in progress`.
 
+## Tests
+
+- Keep them fast; every test still runs. This goes for everyone who works here, without being asked again.
+- What several tests need (a video, a small library) is made once: a fixture with `scope="module"` or `"session"`, copied when a
+  test changes it. Videos are a second or two and small.
+- No `sleep`: wait for the thing itself, or set the clock or the interval in the test.
+- While you work, run the test files your change touches; all of them once before the push.
+- Each run ends with its slowest tests. Look at one of yours that is new there before you push.
+
 ## Merging
 
 - When a pull request's tests all pass, merge it yourself. Do not ask the owner first.

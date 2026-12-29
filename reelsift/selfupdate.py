@@ -91,6 +91,14 @@ def latest() -> str:
     return _latest[1]
 
 
+def hint(v) -> None:
+    """The hub says this release is out: when it's newer than what we know, look it up again now, not within the hour."""
+    global _latest
+    if isinstance(v, str) and parse(v) and _latest[0] and parse(v) > (parse(_latest[1]) or parse(__version__)):
+        if time.time() - _latest[0] > 60:       # GitHub is asked once a minute at most
+            _latest = (0.0, "")
+
+
 def _state() -> dict:
     try:
         with open(wpath("update.json"), encoding="utf-8") as f:

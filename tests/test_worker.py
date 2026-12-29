@@ -249,3 +249,14 @@ def test_makes_way_for_the_person_at_the_pc(setup, monkeypatch):
     worker.main(once=True)
     assert any(p["phase"] == "paused (someone is using the PC)" for p in hub.progress)
     assert hub.completed and hub.failed is None                          # held, then finished: nothing lost
+
+
+def test_a_copy_that_grows_is_stopped_early():
+    f = worker.Worker.wont_shrink
+    job = {"size": 1000_000_000, "max_bytes": 800_000_000}
+    assert not f(job, 0, 0) and not f(job, 200_000_000, 24)          # too early to tell
+    assert "1300 MB" in f(job, 390_000_000, 30)
+    assert not f(job, 360_000_000, 30) and not f(job, 540_000_000, 50)   # over, but a quiet part may follow
+    assert f(job, 560_000_000, 50)
+    assert not f(job, 800_000_000, 99) and f(job, 800_000_001, 60)   # past what's worth keeping: certain
+    assert not f({"size": 1000}, 10 ** 9, 60)                        # a job without a limit

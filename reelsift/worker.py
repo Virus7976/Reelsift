@@ -37,9 +37,9 @@ import traceback
 import urllib.error
 import urllib.request
 
-from . import __version__, rotation, selfupdate
+from . import __version__, power, rotation, selfupdate
 from .config import cfg, expand
-from . import hubsettings, keepawake, watchdog
+from . import health, hubsettings, keepawake, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
@@ -47,6 +47,7 @@ CHUNK = 64 * 1024 ** 2          # upload pieces (under Cloudflare's 100 MB limit
 HEARTBEAT_SEC = 60
 APP_COMMANDS = ("page_on", "page_off", "scan_start", "scan_stop")      # Reelsift's page and scan, from the hub
 IDLE_POLL_SEC = 30
+WAIT_SEC = 20               # the hub holds "anything new for me?" this long; asked again until the next check-in is due
 PROGRESS_SEC = 15
 TROUBLE_MAX_WAIT = 300      # waits between tries grow to this while the hub keeps failing
 IDLE_AFTER = 10             # this many failures in a row: idle, and only try every IDLE_WAIT seconds
@@ -328,7 +329,7 @@ def drives() -> list[dict]:
 
 
 def load() -> dict:
-    """How the computer is doing, for the hub's pages: CPU %, memory, scratch disk, GPU (NVIDIA), idle time.
+    """How the computer is doing, for the hub's pages: CPU %, memory, network, scratch disk, GPU (NVIDIA), idle time.
     Only numbers; anything that can't be read is left out."""
     out = {}
     try:
@@ -337,6 +338,12 @@ def load() -> dict:
         vm = psutil.virtual_memory()
         out["ram_used"], out["ram_total"] = vm.total - vm.available, vm.total
         out["cores"] = psutil.cpu_count()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        net = power.network(power.ip_towards(load_key().get("hub") or ""))
+        if net:
+            out["net"] = net
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -498,6 +505,10 @@ class Cancelled(Exception):
     """The hub took the job back (the NAS is doing it, or it was given to someone else)."""
 
 
+class NotSmaller(Exception):
+    """The copy won't be (enough) smaller than the original. Not a RuntimeError: encoding it another way won't help."""
+
+
 class Worker:
     def __init__(self):
         k = load_key()
@@ -516,6 +527,10 @@ class Worker:
         self.errors = 0             # hub problems in a row
         self.problem = ""           # the latest one, sent with the heartbeat until the hub answers again
         self.beating = False
+        self.seen = None            # what the hub last told us is current; None: this hub can't say when it changes
+        self.nudged = threading.Event()     # the hub has something new: stop waiting, ask for work now
+        self.sleeper = power.Sleeper()
+        self.health = health.Health()
         self.batch = None           # the analysis batch in hand: the heartbeat names it, so the hub keeps it ours
         self.batch_gone = None      # a batch the hub says it has taken back (the heartbeat's answer)
         self.awake = keepawake.KeepAwake(allowed_here=bool(cfg()["compress"]["keep_awake"]))
@@ -529,15 +544,15 @@ class Worker:
         self.keeper = Keeper(report=lambda kind, summary, text: watchdog.write_report(kind, summary, text))
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
-    def heartbeat(self) -> None:
+    def heartbeat(self, asleep=False) -> None:
         st, why = state()
         part = hubsettings.heartbeat_part(load_key())
-        looks = self.analyse if part["settings"]["analyse"] else None     # "look at photos" off: no photo batches
+        looks = self.analyse if part["settings"]["analyse"] and not self.health.photos_wait() else None    # "look at photos" off, or it keeps failing: no batches
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
-                                          "app": self.app_status(),
+                                          "app": self.app_status(), "power": self.power_status(asleep), "health": self.health.report(),
                                           **({"lend": self.lender.status()} if self.lender else {}),
                                           **({"problem": self.problem} if self.problem else {})},
                                  **part, **({"batch": self.batch} if self.batch else {})},
@@ -547,6 +562,13 @@ class Worker:
             if r.get("batch_gone") and r.get("batch_gone") == self.batch:
                 self.batch_gone = self.batch    # do_batch and fetch stop at their next step
             self.want = r.get("reelsift")
+            selfupdate.hint(r.get("reelsift_latest"))
+            self.seen = r["seen"] if isinstance(r.get("seen"), str) else None
+            self.sleeper.set_hub(r.get("sleep"))
+            self.awake.needed = r.get("needed") is True
+            if r.get("wake"):
+                n = power.wake(r["wake"])
+                say(f"sent the wake-up packet for {n} computer{'s' if n != 1 else ''} (the hub asked)")
             if r.get("local_tree_wanted"):
                 self.local_tree_wanted = True
             if isinstance(r.get("local_asks"), list) and r["local_asks"]:
@@ -595,10 +617,46 @@ class Worker:
                 return
             except Exception as e:  # noqa: BLE001 - network trouble: try again next time
                 say(f"hub not reachable: {e}")
-            for _ in range(HEARTBEAT_SEC):
-                if self.stopping:
-                    return
-                time.sleep(1)
+            self.until_next(HEARTBEAT_SEC)
+
+    def until_next(self, seconds: float) -> None:
+        """Wait for the next heartbeat, or for the hub to say something changed (then the main loop asks for work too)."""
+        end = time.monotonic() + seconds
+        wall = time.time() + seconds            # goes on during sleep: check in soon after waking up
+        time.sleep(1)                           # never more than one a second, whatever the hub answers
+        while not self.stopping and time.monotonic() < end and time.time() < wall:
+            if self.seen is None:               # an older hub, or it didn't answer: just wait
+                time.sleep(1); continue
+            code, r = self.hub.call("POST", "/api/v1/worker/wait", {"seen": self.seen}, timeout=WAIT_SEC + 15, wait_busy=False)
+            if code != 200 or not isinstance(r, dict):
+                self.seen = None
+            elif r.get("changed") is True:
+                self.nudged.set()
+                return
+
+    def power_status(self, asleep=False) -> dict:
+        return {**power.info(power.ip_towards(self.hub.url)), **({"asleep": True} if asleep else {}), **({"stays": self.sleeper.why} if self.sleeper.why else {})}
+
+    def maybe_sleep(self) -> bool:
+        """No work now: back to sleep, when the hub allows it and nothing speaks against it."""
+        if self.awake.needed or self.awake.working:
+            self.sleeper.worked()
+            return False
+        scan = (self.app_status() or {}).get("scan")
+        if self.awake.status == keepawake.KEPT or not self.sleeper.due(
+                sending=bool(self.lender and self.lender.serving) or any(t.is_alive() for t in self.lend_uploads.values()),
+                scanning=bool(isinstance(scan, dict) and scan.get("running"))):
+            return False
+        say("no more work: this computer goes to sleep")
+        self.heartbeat(asleep=True)             # so the hub shows it as asleep, not as gone. It may also have news
+        if self.sleeper.hub is None or self.awake.needed or self.command:
+            self.heartbeat()
+            return False
+        slept = self.sleeper.go()
+        alive()
+        say("awake again" if slept else f"couldn't sleep: {self.sleeper.why}")
+        self.heartbeat()
+        return slept
 
     def stop(self) -> None:
         self.stopping = True
@@ -682,7 +740,9 @@ class Worker:
                 return
             if self.update_now():           # between any two jobs, so a busy worker still updates
                 return
-            if not job:
+            if job:
+                self.sleeper.worked()
+            elif not self.maybe_sleep():
                 self.pause(IDLE_POLL_SEC)
 
     def do_command(self) -> bool:
@@ -721,6 +781,8 @@ class Worker:
     def pause(self, seconds: float) -> None:
         for _ in range(int(seconds)):
             alive()                         # waiting on purpose is not being stuck
+            if self.nudged.is_set():
+                self.nudged.clear(); break
             if self.stopping or self.command or any(os.path.exists(wpath(f)) for f in ("STOP", "RESTART", "UPDATE")):
                 break
             time.sleep(1)
@@ -839,12 +901,14 @@ class Worker:
             self.download(job, src)
             self.encode(job, src, out)
             size = self.upload(job, out)
+            self.health.good("video")
             say(f"job {jid}: done, {job['src_size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
             say(f"job {jid}: the hub took it back")
         except Exception as e:  # noqa: BLE001 - tell the hub; another computer or the NAS does it
             msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
             say(f"job {jid}: failed: {msg}")
+            self.count_failed(e)
             self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/fail", {"error": msg[:400]})
         finally:
             self.awake.work_ended()
@@ -902,8 +966,10 @@ class Worker:
                 tries += 1
                 if tries > tries_max:
                     raise
+                self.health.bad("network", e)
                 say(f"download interrupted ({e}); going on from {have / 1e6:.0f} MB")
                 time.sleep(min(60, 5 * tries))
+        self.health.good("network")
         if have != size:
             raise RuntimeError(f"downloaded {have} bytes, expected {size}")
 
@@ -928,18 +994,24 @@ class Worker:
                 self.fetch_original(job, src)
             t1 = time.time()
             _rm_quiet(out)
+            # a hub before 0.33.0 doesn't say how big a copy may be: this is what it accepts
+            job.setdefault("max_bytes", int(job["size"] * 1.1) + 16 * 1024 ** 2)
             self.encode(job, src, out)
+            if os.path.getsize(out) > job["max_bytes"]:
+                raise NotSmaller(self.wont_shrink(job, os.path.getsize(out), 100))
             t2 = time.time()
             body = self.own().checks(job, src, out)
             body["times"] = {**({} if own else {"download": round(t1 - t0)}), "encode": round(t2 - t1),
                              "check": round(time.time() - t2)}
             size = self.upload(job, out, extra={"checks": body})
+            self.health.good("video")
             say(f"helping job {jid}: done, {job['size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
             say(f"helping job {jid}: the hub took it back")
         except Exception as e:  # noqa: BLE001 - tell the hub; another computer does it
             msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
             say(f"helping job {jid}: failed: {msg}")
+            self.count_failed(e)
             self.hub.call("POST", job["fail"], {"error": msg[:400]})
         finally:
             self.awake.work_ended()
@@ -995,6 +1067,19 @@ class Worker:
             say(f"couldn't send an original to the hub: {type(e).__name__}: {e}")
 
     # ---- encode (low priority, frozen while a game runs)
+    @staticmethod
+    def wont_shrink(job, written: int, pct: float) -> str:
+        """Why this copy will be no use because of its size, or "" to go on. Only for jobs that say how big it may get."""
+        most, size = job.get("max_bytes"), job.get("size") or 0
+        if not most:
+            return ""
+        if written > most:
+            return f"{written / 1e6:.0f} MB at {pct:.0f}%, and only {most / 1e6:.0f} MB would be worth keeping"
+        # Quiet parts can still follow, so early on it has to be well over the original, not just a little.
+        if (pct >= 25 and written * 100 / pct > size * 1.25) or (pct >= 50 and written * 100 / pct > size * 1.1):
+            return f"about {written / pct / 1e4:.0f} MB in the end, from an original of {size / 1e6:.0f} MB"
+        return ""
+
     def encode(self, job, src, out) -> None:
         """The hub's command first (it decodes on the graphics card where it can), then its CPU-decode fallback."""
         try:
@@ -1004,6 +1089,8 @@ class Worker:
             if self.stopping or not fb or fb == job["args"]:
                 raise
             say(f"job {job['job_id']}: {e}; trying again with CPU decoding")
+            if health.MEMORY.search(str(e)):
+                self.health.bad("memory", e)    # the second try may work: still worth knowing
             self.encode_with(job, src, out, fb)
 
     def encode_with(self, job, src, out, template) -> None:
@@ -1025,7 +1112,7 @@ class Worker:
             ps = psutil.Process(p.pid)
         except Exception:
             ps = None; pause = False; hs["back_off"] = False
-        errs, pct = [], [0.0]
+        errs, pct, written = [], [0.0], [0]
         reader = threading.Thread(target=lambda: errs.extend([x for x in p.stderr.read().splitlines() if x.strip()][-20:]), daemon=True)
         reader.start()
 
@@ -1037,6 +1124,11 @@ class Worker:
                         pct[0] = min(99.0, int(line.split("=", 1)[1]) / 1e6 / dur * 100)
                     except ValueError:
                         pass
+                elif line.startswith("total_size="):
+                    try:
+                        written[0] = int(line.split("=", 1)[1])
+                    except ValueError:
+                        pass                    # "N/A" before the first frame
         threading.Thread(target=read_progress, daemon=True).start()
         paused, clear_since, last, held, why = False, None, 0.0, False, ""
         try:
@@ -1066,6 +1158,12 @@ class Worker:
                         ps.resume(); paused = False
                         if why != "someone is using this computer":
                             say(f"job {jid}: game closed - encoding again")
+                big = self.wont_shrink(job, written[0], pct[0])
+                if big:
+                    if paused:
+                        ps.resume()
+                    p.terminate()
+                    raise NotSmaller(big)
                 if paused:
                     alive()                 # held for a game on purpose: not stuck
                 if time.time() - last > PROGRESS_SEC:
@@ -1117,11 +1215,12 @@ class Worker:
                 f.seek(sent)
                 data = f.read(CHUNK)
                 code, r = self.hub.call("PUT", f"{job['result']}?offset={sent}", data=data,
-                                        headers={"Content-Type": "application/octet-stream"}, timeout=600)
+                                        headers={"Content-Type": "application/octet-stream"}, timeout=180)
                 if code == 0 or code >= 500:
                     tries += 1
                     if tries > 20:
                         raise HubDown((r or {}).get("error") or f"the hub answered {code}")
+                    self.health.bad("network", (r or {}).get("error") or code)
                     say(f"upload interrupted ({(r or {}).get('error') or code}); trying again")
                     time.sleep(min(60, 5 * tries))
                     code, r = self.hub.call("GET", job["result"])
@@ -1191,6 +1290,8 @@ class Worker:
                     except OSError:
                         pass
             say(f"batch {jid}: {done} looked at, {nfaces} faces, in {time.time() - t0:.0f}s")
+            if done:
+                self.health.good("photos")
         except Cancelled:
             say(f"batch {jid}: the hub took it back")
             return
@@ -1199,10 +1300,20 @@ class Worker:
             raise
         except Exception as e:  # noqa: BLE001 - the models wouldn't load, say: the rest goes back to the hub
             say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
+            self.health.bad("photos", f"{type(e).__name__}: {e}")
+            if self.health.photos_wait():
+                say(f"looking at photos failed {self.health.row['photos']} times in a row: trying again in {(self.health.photos_until - time.time()) / 60:.0f} minutes")
         finally:
             self.awake.work_ended()
             self.batch = None
         self.hub.call("POST", job["done"])
+        if self.health.photos_wait():
+            self.heartbeat()                    # the hub gives no batches until a check-in says photos are fine again
+
+    def count_failed(self, e: Exception) -> None:
+        """A video failed here (not: this worker was stopped, or the copy only grew, which is the video's doing)."""
+        if not self.stopping and not isinstance(e, NotSmaller):
+            self.health.bad("network" if health.is_network(e) else "video", f"{type(e).__name__}: {e}")
 
     def stream_options(self) -> dict:
         """FFmpeg's options for reading a video from the hub: this worker's key, a time limit on every read, and

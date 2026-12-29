@@ -398,8 +398,13 @@ web doesn't come near that.
 
 **Its settings are the same here and on the hub.** Paused, editing, pausing for games, making way for you (and its
 two levels) and looking at photos can be changed on the hub's page for this computer, or here with the commands
-above; a change on either side reaches the other within a minute. A hub that doesn't keep them leaves everything as
-set here.
+above; a change here reaches the hub within a minute, and a change on the hub gets here at once (media hub 0.33+).
+A hub that doesn't keep them leaves everything as set here.
+
+**The hub can wake it for work, and it goes back to sleep after** (media hub 0.33+; both are set on the hub).
+Waking needs Wake-on-LAN switched on in the computer, and another worker on the same network that is awake to send
+the signal. It goes to sleep only after 10 minutes without work and 15 without anyone using it, and not while a film
+or game keeps it awake or other computers still need its files.
 
 With the AI extra installed, it also looks at photos for the hub when there's nothing to encode: a small batch at a
 time, the same faces and CLIP models as `reelsift scan`, each file deleted once looked at, and only the results sent

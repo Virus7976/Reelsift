@@ -280,3 +280,24 @@ def test_its_own_file_changed_is_left_alone(helping):
     hub = start({"local": True, "size": 1})
     worker.main(once=True)
     assert hub.completed is None and hub.failed["changed"] is True
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("live", [True, False])
+def test_a_copy_that_gets_too_big_is_given_up_and_never_sent(helping, monkeypatch, live):
+    """While it encodes (at the video's own speed, so there is time to look) or, when it is over quickly, right after."""
+    start, src = helping
+    before, tries = src.read_bytes(), []
+    run = worker.Worker.encode_with
+    monkeypatch.setattr(worker.Worker, "encode_with", lambda self, job, *a: (tries.append(1), run(self, job, *a))[1])
+    args = [x for a in ENCODE for x in ((["-re"] if live and a == "-i" else []) + [a])]
+    if live:                                                          # written as it comes, not all at the end
+        args = args[:-1] + ["-tune", "zerolatency", "-movflags", "+frag_every_frame", "-flush_packets", "1", args[-1]]
+    hub = start({"local": True, "max_bytes": 1500, "args": args, "fallback_args": ENCODE})
+    bad = []
+    monkeypatch.setattr(worker.health.Health, "bad", lambda self, *a: bad.append(a))
+    worker.main(once=True)
+    assert not bad                                                    # says nothing about this computer
+    assert hub.failed["error"].startswith("NotSmaller: ") and hub.completed is None and not hub.upload
+    assert tries == [1]                                               # not once more on the CPU
+    assert src.read_bytes() == before and not os.listdir(worker.scratch())

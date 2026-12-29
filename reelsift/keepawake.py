@@ -105,6 +105,7 @@ class KeepAwake:
         self.holder = holder or Holder()
         self.battery, self.clock = battery, clock
         self.hub = None                         # the hub's {"on": bool, "after_min": int}; None: an older hub
+        self.needed = False                     # the hub: others still need this computer (its files)
         self.working = 0
         self.last_work = 0.0
         self.status = IDLE
@@ -149,7 +150,7 @@ class KeepAwake:
             return OFF
         after = h["after_min"] * 60 if h else 0
         always = bool(h and h.get("always"))     # "always on": awake whenever the worker runs, work or not
-        if not (always or self.working or (after and self.clock() - self.last_work < after)):
+        if not (always or self.working or self.needed or (after and self.clock() - self.last_work < after)):
             return IDLE
         if self.battery():
             return BATTERY

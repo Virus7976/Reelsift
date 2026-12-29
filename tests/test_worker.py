@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -266,3 +267,35 @@ def test_a_copy_that_grows_is_stopped_early():
     assert f(job, 560_000_000, 50)
     assert not f(job, 800_000_000, 99) and f(job, 800_000_001, 60)   # past what's worth keeping: certain
     assert not f({"size": 1000}, 10 ** 9, 60)                        # a job without a limit
+
+
+def test_the_load_goes_along_with_progress(setup, monkeypatch):
+    hub, w = setup(), worker.Worker()
+    monkeypatch.setattr(worker, "load", lambda: {"cpu": 42.0})
+    monkeypatch.setattr(worker, "_last_load", (0.0, {}))
+    w.progress(5, 1, "download")
+    w.progress(5, 2, "download")
+    assert [p.get("load") for p in hub.progress] == [{"cpu": 42.0}, None]       # not measured again right away
+    w.load_at -= worker.LOAD_SEC
+    w.progress(5, 3, "encode")
+    assert hub.progress[-1]["load"] == {"cpu": 42.0}
+    w.load_at -= worker.LOAD_SEC
+    w.heartbeat()                                                               # that one takes it along: the next note needn't
+    w.progress(5, 4, "encode")
+    assert "load" not in hub.progress[-1] and hub.progress[-1]["percent"] == 4
+
+
+def test_a_slow_or_broken_reading_never_holds_up_a_job(setup, monkeypatch):
+    hub, w = setup(), worker.Worker()
+    monkeypatch.setattr(worker, "LOAD_WAIT", 0.05)
+    monkeypatch.setattr(worker, "_last_load", (0.0, {}))
+    monkeypatch.setattr(worker, "load", lambda: time.sleep(0.6) or {"cpu": 1.0})
+    t = time.monotonic()
+    w.progress(5, 1, "encode")
+    assert time.monotonic() - t < 0.5 and "load" not in hub.progress[-1]
+    time.sleep(0.7)
+    monkeypatch.setattr(worker, "_last_load", (0.0, {}))
+    monkeypatch.setattr(worker, "load", lambda: 1 / 0)
+    w.load_at -= worker.LOAD_SEC
+    w.progress(5, 2, "encode")
+    assert hub.progress[-1]["percent"] == 2 and "load" not in hub.progress[-1]

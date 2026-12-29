@@ -36,6 +36,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 from . import __version__, power, rotation, selfupdate
 from .config import cfg, expand
@@ -49,6 +50,8 @@ APP_COMMANDS = ("page_on", "page_off", "scan_start", "scan_stop")      # Reelsif
 IDLE_POLL_SEC = 30
 WAIT_SEC = 20               # the hub holds "anything new for me?" this long; asked again until the next check-in is due
 PROGRESS_SEC = 15
+LOAD_SEC = 14                # with progress, the load goes along at most this often
+LOAD_WAIT = 2.0              # a progress note waits this long for it, then goes without
 TROUBLE_MAX_WAIT = 300      # waits between tries grow to this while the hub keeps failing
 IDLE_AFTER = 10             # this many failures in a row: idle, and only try every IDLE_WAIT seconds
 IDLE_WAIT = 600
@@ -369,6 +372,24 @@ def load() -> dict:
     return out
 
 
+_reader = ThreadPoolExecutor(1, thread_name_prefix="load")
+_last_load = (0.0, {})
+
+
+def load_now(wait: float | None = None) -> dict:
+    """load(), always read by the same thread: psutil counts the processor's use since that thread's last look. Two that ask
+    at about the same time get one reading. {} when it takes longer than `wait` seconds (a disk that has to wake up first)."""
+    def look():
+        global _last_load
+        if not _last_load[1] or time.monotonic() - _last_load[0] > 2:
+            _last_load = (time.monotonic(), load())
+        return _last_load[1]
+    try:
+        return _reader.submit(look).result(wait)
+    except FutureTimeout:
+        return {}
+
+
 def gpu_numbers(line: str) -> dict:
     """One line of nvidia-smi as numbers. "gpu" is the busiest of the card's three parts: encoding video hardly shows in
     the general load (6% with the encoder at 100%). A part the card can't tell ("[N/A]") is left out."""
@@ -408,7 +429,7 @@ def caps(encoders: list[str], analyse: dict | None = None) -> dict:
     if analyse:
         c["analyse"] = analyse
     c["update"] = selfupdate.status() if cfg()["worker"]["auto_update"] else "automatic updates are off here"
-    c["load"] = load()
+    c["load"] = load_now()
     return c
 
 
@@ -542,6 +563,7 @@ class Worker:
         self.lender = None          # serves originals to other workers (lend.py), started with the loop
         self.lend_uploads = {}      # file id -> thread: originals the hub asked for (another worker couldn't reach us)
         from .app import Keeper
+        self.load_at = -LOAD_SEC * 2.0
         self.keeper = Keeper(report=lambda kind, summary, text: watchdog.write_report(kind, summary, text))
 
     # ---- heartbeats (a thread, so the hub sees this computer even during a long encode)
@@ -550,6 +572,7 @@ class Worker:
         k = load_key()
         part = hubsettings.heartbeat_part(k)
         app = self.app_status()
+        self.load_at = time.monotonic()         # this one takes the load along too
         looks = self.analyse if part["settings"]["analyse"] and not self.health.photos_wait() else None    # "look at photos" off, or it keeps failing: no batches
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
@@ -937,10 +960,22 @@ class Worker:
                 except OSError:
                     pass
 
+    def load_part(self) -> dict:
+        """How the computer is doing, to go along with a progress note: so the hub sees it every 15 seconds during a job, not
+        once a minute."""
+        if time.monotonic() - self.load_at < LOAD_SEC:
+            return {}
+        self.load_at = time.monotonic()
+        try:
+            now = load_now(LOAD_WAIT)
+        except Exception:  # noqa: BLE001 - never stop a job over this
+            return {}
+        return {"load": now} if now else {}
+
     def progress(self, jid, pct, phase, url=None, move=None) -> None:
         self.now.progress(pct, phase, (move or {}).get("rate"))
         code, r = self.hub.call("POST", url or f"/api/v1/worker/jobs/{jid}/progress",
-                                {"percent": pct, "phase": phase, **({"move": move} if move else {})},
+                                {"percent": pct, "phase": phase, **({"move": move} if move else {}), **self.load_part()},
                                 wait_busy=False)    # never hold up an encode for a progress note
         if code == 404 or (r or {}).get("cancel"):
             raise Cancelled()

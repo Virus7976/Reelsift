@@ -255,6 +255,7 @@ def test_helps_with_the_original_straight_from_the_other_pc(helping):
     assert hub.completed and hub.failed is None and hub.wanted == 0 and L.served == 1
     c = hub.completed["checks"]
     assert c["probe"]["streams"] and c["src_packets"] == c["out_packets"] == 75 and c["decode_rc"] == 0
+    assert c["shift_ms"] is not None and c["shift_ms"] < 5
     assert src.exists() and not os.listdir(worker.scratch())         # the original untouched, scratch empty
 
 

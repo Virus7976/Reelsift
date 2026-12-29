@@ -17,7 +17,7 @@ and the hours of pocket footage in between. You decide, from your desk or your c
 [![Windows](https://img.shields.io/badge/Windows-000000?style=for-the-badge&logo=windows&logoColor=white)](#install)
 [![macOS](https://img.shields.io/badge/macOS-000000?style=for-the-badge&logo=apple&logoColor=white)](#install)
 [![Linux](https://img.shields.io/badge/Linux-000000?style=for-the-badge&logo=linux&logoColor=white)](#install)
-[![Android](https://img.shields.io/badge/Android_app-000000?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Virus7976/Reelsift/releases/latest)
+[![Android](https://img.shields.io/badge/Android_app-000000?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Virus7976/Reelsift/releases/tag/v1.9.1)
 
 [**Install**](#install) · [**Quick start**](#quick-start) · [**How it decides**](#how-it-decides) · [**Settings**](#settings) · [**Phone app**](#the-phone-app) · [**FAQ**](#faq)
 
@@ -118,7 +118,7 @@ curl -fsSL https://raw.githubusercontent.com/Virus7976/Reelsift/main/install.sh 
 </td></tr>
 <tr><td><b>Phone</b><br><sub>Android 8+</sub></td><td>
 
-Download **`Reelsift-vX.Y.Z.apk`** from the [latest release](https://github.com/Virus7976/Reelsift/releases/latest) and open it. It is 44 KB.
+Download **`Reelsift-vX.Y.Z.apk`** from [release 1.9.1](https://github.com/Virus7976/Reelsift/releases/tag/v1.9.1) and open it. It is 44 KB. Newer releases don't include the app for now; it keeps working, and so does [any phone browser](#the-phone-app).
 </td></tr>
 </table>
 

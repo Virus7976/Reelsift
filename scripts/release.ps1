@@ -1,5 +1,5 @@
 # Usually the version is already set in the pull request (python scripts/version.py bump X.Y.Z) and this only
-# tags it. Start a release. GitHub tests it, builds the phone app and the Python package, and publishes them
+# tags it. Start a release. GitHub tests it, builds the Python package, and publishes it
 # (see .github/workflows/release.yml).
 #   1. Write the description in docs\releases\v<Version>.md
 #   2. .\scripts\release.ps1 -Version 1.0.1

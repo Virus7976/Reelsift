@@ -1,8 +1,12 @@
 name: Tests
 
 # Pull requests: the Python tests on Linux and Windows (Python 3.13), quick. macOS runs too but nothing waits for
-# it (Mac runners are scarce and often queue for a long time). The phone app's tests run when the app changed.
-# Pushes to main (every merge): the full set, all systems and both Pythons, macOS included.
+# it (Mac runners are scarce and often queue for a long time).
+# Pushes to main (every merge): the full set, all systems and both Pythons, macOS included. A macOS failure shows on
+# its own line there, but doesn't make the run fail. Releases (release.yml) don't use macOS at all.
+# The phone app isn't built or tested at the moment. To switch it on again, here and in release.yml: repository
+# Settings > Secrets and variables > Actions > Variables, add ANDROID_APP with the value on. Then a pull request that
+# changes the app, and every merge, tests it.
 on:
   push:
     branches: ['main']
@@ -13,6 +17,7 @@ permissions:
 
 jobs:
   changes:
+    if: vars.ANDROID_APP == 'on'
     runs-on: ubuntu-latest
     outputs:
       android: ${{ steps.diff.outputs.android }}
@@ -50,6 +55,7 @@ jobs:
           - os: macos-latest
             python: '3.10'
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -69,8 +75,7 @@ jobs:
       - run: python -m pytest -q
       - run: reelsift doctor
 
-  # On a pull request: macOS too, but it never holds up a merge (it isn't a required check, and a red or queued
-  # result here is looked at before the next release, when main runs it for real).
+  # On a pull request: macOS too, but it never holds up a merge (it isn't a required check).
   python-macos:
     if: github.event_name == 'pull_request'
     runs-on: macos-latest

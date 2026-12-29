@@ -311,11 +311,17 @@ def count_packets(path: str, timeout: float) -> int | None:
 
 def frame_times(path: str, timeout: float) -> list[float] | None:
     """When each frame is shown, in seconds, in order. None when the file doesn't say it for every frame."""
-    r = subprocess.run([find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
-                        "-of", "csv=p=0", path],
-                       capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    r = subprocess.run(_times_cmd(path), capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    return _times(r.stdout)
+
+
+def _times_cmd(path: str) -> list[str]:
+    return [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path]
+
+
+def _times(out: str) -> list[float] | None:
     try:
-        return sorted(float(x.strip().strip(",")) for x in r.stdout.splitlines() if x.strip()) or None
+        return sorted(float(x.strip().strip(",")) for x in out.splitlines() if x.strip()) or None
     except ValueError:                      # "N/A"
         return None
 
@@ -442,6 +448,57 @@ class Local:
             self.say(f"look done: {n} videos")
         except Stop:
             self.say("the hub cancelled the look")
+
+    # ---- when each picture of an original is shown
+    def times(self, job: dict, go_on=lambda: True) -> int:
+        """The hub has copies of these videos that were never compared picture by picture. Reads when each picture of the
+        original is shown and sends only that. Nothing here writes, moves or removes a video. How many were answered;
+        what was not, the hub asks again."""
+        n, files = 0, job["files"]
+        for f in files:
+            if not go_on():
+                break
+            body = self._times_of(f, go_on)
+            if body is None:                    # a game started, paused, stopping: later again
+                break
+            code, r = self.w.hub.call("POST", job["result"].format(file_id=f["id"]), body, timeout=300)
+            if code == 404 or (code == 200 and (r or {}).get("cancel")):
+                self.say("the hub doesn't need the picture times any more")
+                break
+            if code != 200:                     # with a pause before the next try: never the same file over and over
+                raise RuntimeError(f"the hub didn't take the picture times ({code})")
+            n += 1
+            self.w.now.progress(n / len(files) * 100, "times")
+            self.alive(force=True)
+        return n
+
+    def _times_of(self, f: dict, go_on) -> dict | None:
+        try:
+            st = os.stat(f["path"])
+        except OSError:
+            return {"error": "the original isn't there any more"}
+        if st.st_size != f["size"] or abs(st.st_mtime - float(f["mtime"] or 0)) > 2:
+            return {"error": "the original changed since the list was made"}
+        limit = time.time() + max(3600, float(f.get("duration") or 0) * 10)
+        p = subprocess.Popen(_times_cmd(f["path"]), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        try:
+            while True:
+                try:
+                    out, _ = p.communicate(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if not go_on():
+                        return None
+                    if time.time() > limit:
+                        return {"error": "reading the original took too long"}
+                    self.alive()
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        t = _times(out) if p.returncode == 0 else None
+        return {"times": [round(x * 1_000_000) for x in t]} if t else {"error": "the original doesn't say when its pictures are shown"}
 
     # ---- encodes
     def encode(self, job: dict, drives: list[dict]) -> None:
@@ -702,6 +759,8 @@ class Local:
             if self.w.stopping:
                 return
             try:
+                if a["do"] not in ("put_back", "empty"):        # never guess what is meant with somebody's original
+                    raise RuntimeError("this Reelsift doesn't know that request: nothing was done")
                 extra = self.put_back(a, drives) if a["do"] == "put_back" else self.empty(a)
                 self.w.hub.call("POST", f"/api/v1/worker/local/files/{a['id']}/asked", {"ok": True, **extra})
             except Exception as e:  # noqa: BLE001 - tell the hub; nothing more is done to that file

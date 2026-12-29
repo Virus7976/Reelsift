@@ -120,7 +120,7 @@ class Now:
     @_quiet
     def job(self, kind: str, name: str = "", source: str = "", size: int = 0) -> None:
         """A job starts. kind: own (this computer's video), help (another computer's, `source`), hub (one of the
-        hub's), photos, scan (making the list of this computer's videos)."""
+        hub's), photos, scan (making the list of this computer's videos), times (when each picture of them is shown)."""
         self.thread = threading.get_ident()
         self.d["job"] = {"kind": kind, "name": os.path.basename(str(name).replace("\\", "/")), "from": source,
                          "size": size or 0, "since": time.time(), "phase": "", "pct": None, "rate": None}
@@ -145,7 +145,7 @@ class Now:
         r = {"at": time.time(), "result": result, "kind": j["kind"], "name": j.get("name", ""),
              "from": j.get("from", ""), "note": str(note)[:300], "before": before, "after": after, "count": count}
         rec = self.d["recent"]
-        if rec and j["kind"] == "photos" and result == "ok" and (rec[0]["kind"], rec[0]["result"]) == ("photos", "ok"):
+        if rec and j["kind"] in ("photos", "times") and result == "ok" and (rec[0]["kind"], rec[0]["result"]) == (j["kind"], "ok"):
             r["count"] += rec[0].get("count") or 0      # many small batches in a row: one line
             rec.pop(0)
         self.d["recent"] = [r, *rec][:RECENT]
@@ -184,7 +184,7 @@ PHASES = {"download": "Downloading", "download (waiting)": "Waiting for the file
 def whose(kind: str, source: str = "") -> str:
     return {"own": "This computer's own video", "help": f"Helping {source or 'another computer'}",
             "hub": "For the media hub", "photos": "For the media hub",
-            "scan": "For the media hub"}.get(kind, "")
+            "scan": "For the media hub", "times": "For the media hub"}.get(kind, "")
 
 
 def _job(j: dict) -> dict:
@@ -193,6 +193,8 @@ def _job(j: dict) -> dict:
         what = "Looking at photos"
     elif j["kind"] == "scan":
         what = "Making a list of this computer's videos"
+    elif j["kind"] == "times":
+        what = "Comparing copies with this computer's videos"
     else:
         what = PHASES.get(phase, "Starting" if not phase else phase.capitalize())
     if phase in ("check", "move"):
@@ -205,6 +207,8 @@ def _job(j: dict) -> dict:
 def _result(r: dict) -> dict:
     if r["kind"] == "photos":
         name, text = "Photos", f"{r['count']:,} looked at" if r["result"] == "ok" else r["note"]
+    elif r["kind"] == "times":
+        name, text = "Copies", f"{r['count']:,} originals read"
     else:
         name = r["name"] or "Video"
         text = r["note"].removeprefix("RuntimeError: ")

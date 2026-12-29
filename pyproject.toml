@@ -53,3 +53,4 @@ reelsift = ["web/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--durations=10"           # each run ends with its slowest tests

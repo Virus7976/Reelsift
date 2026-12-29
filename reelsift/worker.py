@@ -329,7 +329,7 @@ def drives() -> list[dict]:
 
 
 def load() -> dict:
-    """How the computer is doing, for the hub's pages: CPU %, memory, scratch disk, GPU (NVIDIA), idle time.
+    """How the computer is doing, for the hub's pages: CPU %, memory, network, scratch disk, GPU (NVIDIA), idle time.
     Only numbers; anything that can't be read is left out."""
     out = {}
     try:
@@ -338,6 +338,12 @@ def load() -> dict:
         vm = psutil.virtual_memory()
         out["ram_used"], out["ram_total"] = vm.total - vm.available, vm.total
         out["cores"] = psutil.cpu_count()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        net = power.network(power.ip_towards(load_key().get("hub") or ""))
+        if net:
+            out["net"] = net
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -624,8 +630,7 @@ class Worker:
                 return
 
     def power_status(self, asleep=False) -> dict:
-        from .lend import lan_ip
-        return {**power.info(lan_ip()), **({"asleep": True} if asleep else {}), **({"stays": self.sleeper.why} if self.sleeper.why else {})}
+        return {**power.info(power.ip_towards(self.hub.url)), **({"asleep": True} if asleep else {}), **({"stays": self.sleeper.why} if self.sleeper.why else {})}
 
     def maybe_sleep(self) -> bool:
         """No work now: back to sleep, when the hub allows it and nothing speaks against it."""

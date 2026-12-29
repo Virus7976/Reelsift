@@ -42,6 +42,67 @@ def _net(ip: str) -> dict:
     return {}
 
 
+def ip_towards(url: str) -> str:
+    """This computer's address on the way to the hub, when the hub is on the home network: with a VPN on, the usual look
+    (util.lan_ip) can find the VPN instead of the network card."""
+    from urllib.parse import urlsplit
+    from .util import lan_ip
+    try:
+        host = socket.gethostbyname(urlsplit(url).hostname or "")
+        if ipaddress.ip_address(host).is_private and not host.startswith("127."):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((host, 9))            # (sends nothing)
+                return s.getsockname()[0]
+    except (OSError, ValueError):
+        pass
+    return lan_ip()
+
+
+def _wifi(name: str) -> bool:
+    return os.path.isdir(f"/sys/class/net/{name}/wireless") if LINUX else bool(re.search(r"wi-?fi|wireless|wlan", name, re.I))
+
+
+def _speed(name: str) -> int | None:
+    """How fast this card's connection is, in Mbps, or None. Linux says it for a cable; for Wi-Fi, `iw` does."""
+    import psutil
+    st = psutil.net_if_stats().get(name)
+    if st and 0 < st.speed < 1_000_000:         # (Windows says 4 billion when it doesn't know)
+        return st.speed
+    if LINUX and _wifi(name) and shutil.which("iw"):
+        try:
+            r = subprocess.run(["iw", "dev", name, "link"], capture_output=True, text=True, timeout=5).stdout
+            m = re.search(r"tx bitrate:\s*([\d.]+)", r)
+            return round(float(m[1])) if m else None
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+_traffic = None             # (card, time, bytes in, bytes out) at the last look
+_rates = {}
+
+
+def network(ip: str, t: float | None = None) -> dict:
+    """The network card the hub is reached through: {"down", "up": bytes a second since the last look, "mbps": the speed of
+    its connection or None when the system can't tell, "wifi"}. {} at the first look, or when it can't be read."""
+    global _traffic, _rates
+    import psutil
+    t = time.monotonic() if t is None else t
+    name = next((n for n, addrs in psutil.net_if_addrs().items() if any(a.family == socket.AF_INET and a.address == ip for a in addrs)), None)
+    c = psutil.net_io_counters(pernic=True).get(name) if name else None
+    if not c:
+        _traffic, _rates = None, {}
+        return {}
+    last = _traffic
+    if last and last[0] == name and t - last[1] < 1:
+        return _rates                           # asked twice at once: too short to say anything
+    _traffic, _rates = (name, t, c.bytes_recv, c.bytes_sent), {}
+    if last and last[0] == name and c.bytes_recv >= last[2] and c.bytes_sent >= last[3]:
+        _rates = {"down": round((c.bytes_recv - last[2]) / (t - last[1])), "up": round((c.bytes_sent - last[3]) / (t - last[1])),
+                  "mbps": _speed(name), "wifi": _wifi(name)}
+    return _rates
+
+
 def info(ip: str) -> dict:
     """What the hub needs to wake this computer later: part of the heartbeat."""
     out = {"v": 1, "can_sleep": bool(WINDOWS or (LINUX and shutil.which("systemctl")))}
@@ -49,9 +110,7 @@ def info(ip: str) -> dict:
         import psutil
         n = _net(ip) if ip else {}
         if n:
-            wifi = os.path.isdir(f"/sys/class/net/{n['name']}/wireless") if LINUX else \
-                bool(re.search(r"wi-?fi|wireless|wlan", n["name"], re.I))
-            out.update(mac=n["mac"], broadcast=n["broadcast"], ip=ip, wifi=wifi)
+            out.update(mac=n["mac"], broadcast=n["broadcast"], ip=ip, wifi=_wifi(n["name"]))
         b = psutil.sensors_battery()
         out["battery"] = bool(b) and b.power_plugged is False
     except Exception:  # noqa: BLE001 - the heartbeat must still go

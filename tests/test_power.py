@@ -192,3 +192,24 @@ def test_going_to_sleep(news, monkeypatch):
     assert beats == [True, False]                   # "asleep", and awake again (or staying after all)
     assert bool(went) is (not news)
     assert not w.maybe_sleep()                      # not straight away again
+
+
+def test_network_use(monkeypatch):
+    import socket
+    from types import SimpleNamespace as N
+    import psutil
+    count, speed = {"lan": N(bytes_recv=1000, bytes_sent=50)}, {"lan": N(speed=100)}
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {"vpn": [N(family=socket.AF_INET, address="10.8.0.2")], "lan": [N(family=socket.AF_INET, address="10.0.0.5")]})
+    monkeypatch.setattr(psutil, "net_io_counters", lambda pernic: count)
+    monkeypatch.setattr(psutil, "net_if_stats", lambda: speed)
+    monkeypatch.setattr(power, "_wifi", lambda name: False)
+    monkeypatch.setattr(power, "_traffic", None)
+    monkeypatch.setattr(power, "_rates", {})
+    assert power.network("10.0.0.5", 100) == {}                                     # nothing to compare with yet
+    count["lan"] = N(bytes_recv=601000, bytes_sent=6050)
+    want = {"down": 10000, "up": 100, "mbps": 100, "wifi": False}
+    assert power.network("10.0.0.5", 160) == want == power.network("10.0.0.5", 160.2)
+    speed["lan"] = N(speed=4294967295)                                              # Windows, when it doesn't know
+    assert power.network("10.0.0.5", 170)["mbps"] is None
+    count["lan"] = N(bytes_recv=5, bytes_sent=5)                                    # the counters started again
+    assert power.network("10.0.0.5", 180) == {} == power.network("10.0.0.9", 190)

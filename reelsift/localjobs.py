@@ -309,6 +309,26 @@ def count_packets(path: str, timeout: float) -> int | None:
         return None
 
 
+def frame_times(path: str, timeout: float) -> list[float] | None:
+    """When each frame is shown, in seconds, in order. None when the file doesn't say it for every frame."""
+    r = subprocess.run([find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                        "-of", "csv=p=0", path],
+                       capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    try:
+        return sorted(float(x.strip().strip(",")) for x in r.stdout.splitlines() if x.strip()) or None
+    except ValueError:                      # "N/A"
+        return None
+
+
+def time_shift(src: str, new: str, timeout: float) -> float | None:
+    """The most any frame of the new file is shown too early or too late, in milliseconds, compared with the original
+    (both counted from their first frame). A file can have every frame and still stutter. None when it can't be told."""
+    a, b = frame_times(src, timeout), frame_times(new, timeout)
+    if not a or not b or len(a) != len(b):
+        return None
+    return round(max(abs((y - b[0]) - (x - a[0])) for x, y in zip(a, b)) * 1000, 2)
+
+
 # ---------- the journal ----------
 class Journal:
     """One row per file being shrunk, with the step reached and every path. Written (and flushed) before each step."""
@@ -491,6 +511,7 @@ class Local:
             done.update(rc=r.returncode, frames=frames, err=(r.stderr or "")[-500:])
             done["src"] = count_packets(path, limit)
             done["out"] = count_packets(tmp, limit)
+            done["shift"] = time_shift(path, tmp, limit)
 
         t = threading.Thread(target=decode, daemon=True)
         t.start()
@@ -503,7 +524,7 @@ class Local:
             t.join(1)
         return {"size": os.path.getsize(tmp), "probe": op, "src_packets": done.get("src"),
                 "out_packets": done.get("out"), "decode_rc": done.get("rc", 1), "frames": done.get("frames"),
-                "decode_err": done.get("err", "")}
+                "decode_err": done.get("err", ""), "shift_ms": done.get("shift")}
 
     def place(self, job: dict, drives: list[dict]) -> None:
         """After the hub's OK: stage the new file, move the original to holding, put the new file in its place.

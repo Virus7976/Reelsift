@@ -39,7 +39,7 @@ import urllib.request
 
 from . import __version__, power, rotation, selfupdate
 from .config import cfg, expand
-from . import hubsettings, keepawake, watchdog
+from . import health, hubsettings, keepawake, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
@@ -526,6 +526,7 @@ class Worker:
         self.seen = None            # what the hub last told us is current; None: this hub can't say when it changes
         self.nudged = threading.Event()     # the hub has something new: stop waiting, ask for work now
         self.sleeper = power.Sleeper()
+        self.health = health.Health()
         self.batch = None           # the analysis batch in hand: the heartbeat names it, so the hub keeps it ours
         self.batch_gone = None      # a batch the hub says it has taken back (the heartbeat's answer)
         self.awake = keepawake.KeepAwake(allowed_here=bool(cfg()["compress"]["keep_awake"]))
@@ -542,12 +543,12 @@ class Worker:
     def heartbeat(self, asleep=False) -> None:
         st, why = state()
         part = hubsettings.heartbeat_part(load_key())
-        looks = self.analyse if part["settings"]["analyse"] else None     # "look at photos" off: no photo batches
+        looks = self.analyse if part["settings"]["analyse"] and not self.health.photos_wait() else None    # "look at photos" off, or it keeps failing: no batches
         code, r = self.hub.call("POST", "/api/v1/worker/heartbeat",
                                 {"version": version(), "state": st, "state_reason": why,
                                  "done_command": selfupdate.done_command(),
                                  "caps": {**caps(self.encoders, looks), "awake": self.awake.status,
-                                          "app": self.app_status(), "power": self.power_status(asleep),
+                                          "app": self.app_status(), "power": self.power_status(asleep), "health": self.health.report(),
                                           **({"lend": self.lender.status()} if self.lender else {}),
                                           **({"problem": self.problem} if self.problem else {})},
                                  **part, **({"batch": self.batch} if self.batch else {})},
@@ -896,12 +897,14 @@ class Worker:
             self.download(job, src)
             self.encode(job, src, out)
             size = self.upload(job, out)
+            self.health.good("video")
             say(f"job {jid}: done, {job['src_size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
             say(f"job {jid}: the hub took it back")
         except Exception as e:  # noqa: BLE001 - tell the hub; another computer or the NAS does it
             msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
             say(f"job {jid}: failed: {msg}")
+            self.count_failed(e)
             self.hub.call("POST", f"/api/v1/worker/jobs/{jid}/fail", {"error": msg[:400]})
         finally:
             self.awake.work_ended()
@@ -959,8 +962,10 @@ class Worker:
                 tries += 1
                 if tries > tries_max:
                     raise
+                self.health.bad("network", e)
                 say(f"download interrupted ({e}); going on from {have / 1e6:.0f} MB")
                 time.sleep(min(60, 5 * tries))
+        self.health.good("network")
         if have != size:
             raise RuntimeError(f"downloaded {have} bytes, expected {size}")
 
@@ -991,12 +996,14 @@ class Worker:
             body["times"] = {**({} if own else {"download": round(t1 - t0)}), "encode": round(t2 - t1),
                              "check": round(time.time() - t2)}
             size = self.upload(job, out, extra={"checks": body})
+            self.health.good("video")
             say(f"helping job {jid}: done, {job['size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
             say(f"helping job {jid}: the hub took it back")
         except Exception as e:  # noqa: BLE001 - tell the hub; another computer does it
             msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
             say(f"helping job {jid}: failed: {msg}")
+            self.count_failed(e)
             self.hub.call("POST", job["fail"], {"error": msg[:400]})
         finally:
             self.awake.work_ended()
@@ -1061,6 +1068,8 @@ class Worker:
             if self.stopping or not fb or fb == job["args"]:
                 raise
             say(f"job {job['job_id']}: {e}; trying again with CPU decoding")
+            if health.MEMORY.search(str(e)):
+                self.health.bad("memory", e)    # the second try may work: still worth knowing
             self.encode_with(job, src, out, fb)
 
     def encode_with(self, job, src, out, template) -> None:
@@ -1179,6 +1188,7 @@ class Worker:
                     tries += 1
                     if tries > 20:
                         raise HubDown((r or {}).get("error") or f"the hub answered {code}")
+                    self.health.bad("network", (r or {}).get("error") or code)
                     say(f"upload interrupted ({(r or {}).get('error') or code}); trying again")
                     time.sleep(min(60, 5 * tries))
                     code, r = self.hub.call("GET", job["result"])
@@ -1248,6 +1258,8 @@ class Worker:
                     except OSError:
                         pass
             say(f"batch {jid}: {done} looked at, {nfaces} faces, in {time.time() - t0:.0f}s")
+            if done:
+                self.health.good("photos")
         except Cancelled:
             say(f"batch {jid}: the hub took it back")
             return
@@ -1256,10 +1268,20 @@ class Worker:
             raise
         except Exception as e:  # noqa: BLE001 - the models wouldn't load, say: the rest goes back to the hub
             say(f"batch {jid}: stopped: {type(e).__name__}: {e}")
+            self.health.bad("photos", f"{type(e).__name__}: {e}")
+            if self.health.photos_wait():
+                say(f"looking at photos failed {self.health.row['photos']} times in a row: trying again in {(self.health.photos_until - time.time()) / 60:.0f} minutes")
         finally:
             self.awake.work_ended()
             self.batch = None
         self.hub.call("POST", job["done"])
+        if self.health.photos_wait():
+            self.heartbeat()                    # the hub gives no batches until a check-in says photos are fine again
+
+    def count_failed(self, e: Exception) -> None:
+        """A video failed here (not: this worker was stopped)."""
+        if not self.stopping:
+            self.health.bad("network" if health.is_network(e) else "video", f"{type(e).__name__}: {e}")
 
     def stream_options(self) -> dict:
         """FFmpeg's options for reading a video from the hub: this worker's key, a time limit on every read, and

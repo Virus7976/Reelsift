@@ -144,6 +144,28 @@ def scratch() -> str:
     return d
 
 
+LEFT_BEHIND = re.compile(r"(D?\d+-(in|out)|a\d+-\d+)(\.\w{1,5})?")      # do_job, do_dest, do_batch (not localjobs' L...: its journal)
+
+
+def clear_scratch(folder: str) -> int:
+    """At the start, before any job: remove the copies a crash or a power cut left in the scratch folder. Only names this
+    worker gives its own copies, only right in that folder. Returns the bytes freed."""
+    freed = 0
+    try:
+        with os.scandir(folder) as entries:
+            for e in list(entries):
+                if LEFT_BEHIND.fullmatch(e.name) and e.is_file(follow_symlinks=False):
+                    size = e.stat(follow_symlinks=False).st_size
+                    try:
+                        os.remove(e.path)
+                        freed += size
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return freed
+
+
 class Hub:
     """The hub's HTTP API. Standard library only."""
 
@@ -328,16 +350,33 @@ def load() -> dict:
     smi = shutil.which("nvidia-smi")
     if smi:
         try:
-            line = subprocess.run([smi, "--query-gpu=utilization.gpu,memory.used,memory.total",
+            line = subprocess.run([smi, "--query-gpu=utilization.gpu,memory.used,memory.total,utilization.encoder,utilization.decoder",
                                    "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
                                   creationflags=NO_WINDOW).stdout.strip().splitlines()[0]
-            g, mu, mt = (float(x) for x in line.split(","))
-            out["gpu"], out["gpu_mem_used"], out["gpu_mem_total"] = g, mu * 2 ** 20, mt * 2 ** 20
+            out.update(gpu_numbers(line))
         except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
             pass
     idle = idle_seconds()
     if idle is not None:
         out["idle_s"] = round(idle)
+    return out
+
+
+def gpu_numbers(line: str) -> dict:
+    """One line of nvidia-smi as numbers. "gpu" is the busiest of the card's three parts: encoding video hardly shows in
+    the general load (6% with the encoder at 100%). A part the card can't tell ("[N/A]") is left out."""
+    def num(x):
+        try:
+            return float(x)
+        except ValueError:
+            return None
+    g, used, total, enc, dec = ([num(x) for x in line.split(",")] + [None] * 5)[:5]
+    out = {}
+    if any(x is not None for x in (g, enc, dec)):
+        out["gpu"] = max(x for x in (g, enc, dec) if x is not None)
+    out.update({k: v for k, v in (("gpu_general", g), ("gpu_enc", enc), ("gpu_dec", dec)) if v is not None})
+    if used is not None and total is not None:
+        out["gpu_mem_used"], out["gpu_mem_total"] = used * 2 ** 20, total * 2 ** 20
     return out
 
 
@@ -413,6 +452,31 @@ def load_gpu() -> float | None:
         return float(out[0])
     except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
         return None
+
+
+class Pace:
+    """How far a transfer is and how fast it goes (over the last half minute)."""
+    SPAN = 30.0
+
+    def __init__(self, size: int, source: str = "", clock=time.time):
+        self.size, self.source, self.clock = size, source, clock
+        self.points = []
+
+    def at(self, done: int) -> dict:
+        """What the hub is told: {"done", "size", "rate" (bytes a second, or None), "from"}."""
+        t = self.clock()
+        if self.points and done < self.points[-1][1]:       # it started over
+            self.points = []
+        self.points.append((t, done))
+        while len(self.points) > 2 and t - self.points[1][0] >= self.SPAN:
+            self.points.pop(0)
+        (t0, d0), rate = self.points[0], None
+        if t - t0 >= 1:
+            rate = round((done - d0) / (t - t0))
+        return {"done": done, "size": self.size, "rate": rate, **({"from": self.source} if self.source else {})}
+
+    def pct(self, done: int) -> float:
+        return round(min(99.0, done / self.size * 100), 1) if self.size else 0.0
 
 
 class Cancelled(Exception):
@@ -534,6 +598,9 @@ class Worker:
                              "`reelsift doctor` checks the install.")
         say(f"worker started ({version()}); encoders here: {', '.join(self.encoders) or 'none'}; "
             f"looks at photos: {'yes (' + self.analyse['device'] + ')' if self.analyse else 'no'}; hub: {self.hub.url}")
+        freed = clear_scratch(scratch())
+        if freed:
+            say(f"removed {freed / 1e6:.0f} MB of copies left in the scratch folder by a crash")
         if self.lender is None and cfg()["worker"].get("lend", True):
             from .lend import Lender
             self.lender = Lender(self.hub.token, say)
@@ -772,8 +839,9 @@ class Worker:
                 except OSError:
                     pass
 
-    def progress(self, jid, pct, phase, url=None) -> None:
-        code, r = self.hub.call("POST", url or f"/api/v1/worker/jobs/{jid}/progress", {"percent": pct, "phase": phase},
+    def progress(self, jid, pct, phase, url=None, move=None) -> None:
+        code, r = self.hub.call("POST", url or f"/api/v1/worker/jobs/{jid}/progress",
+                                {"percent": pct, "phase": phase, **({"move": move} if move else {})},
                                 wait_busy=False)    # never hold up an encode for a progress note
         if code == 404 or (r or {}).get("cancel"):
             raise Cancelled()
@@ -781,14 +849,15 @@ class Worker:
     # ---- download (resumes after a dropped connection)
     def download(self, job, dst) -> None:
         self.fetch_url(self.hub.url + job["source"], {"Authorization": "Bearer " + self.hub.token}, job["src_size"],
-                       dst, job["job_id"])
+                       dst, job["job_id"], source="hub")
 
-    def fetch_url(self, url, headers, size, dst, jid, progress_url=None, tries_max=20, connect_timeout=120) -> None:
+    def fetch_url(self, url, headers, size, dst, jid, progress_url=None, tries_max=20, connect_timeout=120, source="") -> None:
         """Download `size` bytes to dst, resuming after a dropped connection. 404/410: Cancelled. 503: waits as
         asked (the hub is busy, or still fetching the file), without counting as a try."""
         have = os.path.getsize(dst) if os.path.exists(dst) else 0
         last = 0.0
         tries = 0
+        pace = Pace(size, source)
         while have < size:
             if self.stopping:
                 raise RuntimeError("stopping")
@@ -803,14 +872,15 @@ class Worker:
                         f.write(b); have += len(b)
                         alive()
                         if time.time() - last > PROGRESS_SEC:
-                            self.progress(jid, 0, "download", url=progress_url); last = time.time()
+                            self.progress(jid, pace.pct(have), "download", url=progress_url, move=pace.at(have)); last = time.time()
                         if self.stopping:
                             raise RuntimeError("stopping")
             except urllib.error.HTTPError as e:
                 if e.code in (404, 410):
                     raise Cancelled() from e
                 if e.code == 503:                  # busy, or not there yet: wait as it asks, doesn't count as a try
-                    self.progress(jid, 0, "download (waiting)", url=progress_url)
+                    self.progress(jid, pace.pct(have), "download (waiting)", url=progress_url,
+                                  move={**pace.at(have), "rate": None, "waiting": True})
                     time.sleep(busy_wait(e.headers)); continue
                 raise
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
@@ -841,9 +911,13 @@ class Worker:
                     self.hub.call("POST", job["fail"], {"error": why, "changed": True}); return
             else:
                 self.fetch_original(job, src)
+            t1 = time.time()
             _rm_quiet(out)
             self.encode(job, src, out)
+            t2 = time.time()
             body = self.own().checks(job, src, out)
+            body["times"] = {**({} if own else {"download": round(t1 - t0)}), "encode": round(t2 - t1),
+                             "check": round(time.time() - t2)}
             size = self.upload(job, out, extra={"checks": body})
             say(f"helping job {jid}: done, {job['size'] / 1e6:.0f} MB -> {size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
         except Cancelled:
@@ -866,7 +940,7 @@ class Worker:
         if direct.get("url"):
             try:
                 self.fetch_url(direct["url"], {}, job["size"], dst, jid, job.get("progress"), tries_max=3,
-                               connect_timeout=15)
+                               connect_timeout=15, source="pc")
                 return
             except Cancelled:
                 raise                               # 410: the file changed or is gone there
@@ -879,7 +953,7 @@ class Worker:
         if code not in (200, 202):
             raise RuntimeError(f"the hub can't fetch it ({code})")
         self.fetch_url(self.hub.url + job["relay"], {"Authorization": "Bearer " + self.hub.token}, job["size"], dst,
-                       jid, job.get("progress"))
+                       jid, job.get("progress"), source="hub")
 
     def start_lend_uploads(self, asks: list) -> None:
         """The hub asked for some of this computer's originals (another worker couldn't reach this one)."""
@@ -1000,7 +1074,7 @@ class Worker:
         if self.stopping:
             raise RuntimeError("stopping")
         if p.returncode != 0 or not os.path.exists(out):
-            raise RuntimeError("ffmpeg failed: " + " | ".join(errs[-3:])[:300])
+            raise RuntimeError("ffmpeg failed: " + " | ".join(errs[:2] + errs[2:][-2:])[:400])     # the first lines say why
 
     # ---- upload in pieces (resumes from what the hub already has)
     def upload(self, job, path, extra: dict | None = None) -> int:
@@ -1013,6 +1087,8 @@ class Worker:
         code, r = self.hub.call("GET", job["result"])
         sent = (r or {}).get("received", 0) if code == 200 else 0
         sent = 0 if sent > size else sent
+        pace = Pace(size)
+        pace.at(sent)
         tries = 0
         with open(path, "rb") as f:
             while sent < size:
@@ -1037,7 +1113,7 @@ class Worker:
                     raise Cancelled()
                 else:
                     raise RuntimeError(f"upload refused ({code}): {r}")
-                self.progress(jid, 99, "upload", url=job.get("progress"))
+                self.progress(jid, pace.pct(sent), "upload", url=job.get("progress"), move=pace.at(sent))
                 alive()
         code, r = self.hub.call("POST", job.get("complete") or f"/api/v1/worker/jobs/{jid}/complete",
                                 {"size": size, "sha256": sha.hexdigest(), **(extra or {})}, timeout=600)

@@ -772,6 +772,8 @@ class Worker:
                     self.do_times(job)
                 elif job and job.get("kind") == "local_encode":
                     self.do_local(job)
+                elif job and job.get("kind") == "local_copyback":
+                    self.do_copyback(job)
                 elif job and job.get("kind") == "dest_encode":
                     self.do_dest(job)
                 elif job:
@@ -942,6 +944,29 @@ class Worker:
                 self.problem = f"own video {job['job_id']}: {msg}"[:300]
                 if not self.stopping:
                     L.fail(job, msg)
+        finally:
+            self.awake.work_ended()
+            self.now.clear()
+
+    def do_copyback(self, job: dict) -> None:
+        """A checked copy takes the place of this computer's original (copyback.py)."""
+        from .copyback import CopyBack
+        L = self.own()
+        self.awake.work_started()
+        self.now.job("own", job["path"], size=job["new_size"])
+        try:
+            CopyBack(L).run(job)
+        except Cancelled:
+            say(f"copy back of video {job['job_id']}: the hub took it back; the original is as it was")
+        except Exception as e:  # noqa: BLE001
+            msg = "worker stopped" if self.stopping else f"{type(e).__name__}: {e}"
+            if L.pending():                         # past the fetch: the journal finishes it later
+                say(f"copy back of video {job['job_id']}: stopped ({msg}); it's finished later")
+                self.local_recovered = time.time()  # not at once: whatever is wrong needs a moment
+                if not self.stopping:
+                    self.problem = f"video {job['job_id']}: {msg}"[:300]
+            else:
+                L.fail(job, msg)
         finally:
             self.awake.work_ended()
             self.now.clear()

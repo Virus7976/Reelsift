@@ -9,7 +9,8 @@ The hub picks folders on this computer (from the folder list this sends it), and
 3. Only when the hub says it is good: the new file is copied next to the original under a hidden name and read back,
    the original moves to `_media_holding` at the top of the drive the hub chose (the same drive, or another with room
    when this one is nearly full: then it is copied there and read back before it leaves), and the new file takes
-   its place with the original's date. Originals are never deleted or written over here.
+   its place with the original's date. Originals are never deleted or written over here (copyback.py can, when the hub's owner
+   chose that for a full computer).
 
 **A journal** (local.db in the worker's folder) records each step before it is taken, with every path involved. After
 a crash, power cut or restart the worker reads it before anything else and finishes the half-done step, or throws
@@ -732,7 +733,11 @@ class Local:
         for row in self.journal.rows():
             fid, job, step, data = row["fid"], row["job"], row["step"], row["data"]
             try:
-                if step in ("encoding", "checking"):
+                if step.startswith("t_"):       # a copy taking its original's place (copyback.py)
+                    from .copyback import CopyBack
+                    self.say(f"copy back of video {fid}: finishing what was cut off ({step})")
+                    CopyBack(self).go_on(job)
+                elif step in ("encoding", "checking"):
                     _rm(data.get("tmp"))        # a half-made (or unchecked) encode: done again from the start
                     self.journal.drop(fid)
                     self.say(f"own video {fid}: the worker stopped while encoding it; it'll be done again")

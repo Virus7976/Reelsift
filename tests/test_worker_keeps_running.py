@@ -141,7 +141,8 @@ def test_check_in_says_how_the_computer_is_doing(tmp_path):
     ld = c["load"]
     assert ld["ram_total"] > ld["ram_used"] > 0 and ld["disk_total"] >= ld["disk_free"] > 0
     assert 0 <= ld["cpu"] <= 100
-    assert all(isinstance(v, (int, float)) for k, v in ld.items() if k != "drives")   # numbers only
+    assert all(isinstance(v, (int, float)) for k, v in ld.items() if k not in ("drives", "mem"))   # numbers only
+    assert set(ld["mem"]) <= {"used", "limit", "top", "handles"} and ld["mem"]["limit"] > 0
     for dr in ld.get("drives", []):                                         # and each drive: a name and sizes
         assert set(dr) <= {"name", "free", "total", "scratch"} and dr["total"] >= dr["free"] >= 0
 

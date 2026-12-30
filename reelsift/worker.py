@@ -23,6 +23,7 @@ job, download, progress, upload in pieces, complete or fail. Settings: [worker] 
 from __future__ import annotations
 
 import faulthandler
+import gc
 import hashlib
 import http.client
 import json
@@ -40,7 +41,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 from . import __version__, power, rotation, selfupdate
 from .config import cfg, expand
-from . import health, hubsettings, keepawake, status as nowfile, watchdog
+from . import health, hubsettings, keepawake, memory, status as nowfile, watchdog
 from .util import NO_WINDOW, WINDOWS, find_tool, log, tls, wpath
 
 ENCODERS = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]    # best first; the hub decides which it allows
@@ -333,7 +334,7 @@ def drives() -> list[dict]:
 
 def load() -> dict:
     """How the computer is doing, for the hub's pages: CPU %, memory, network, scratch disk, GPU (NVIDIA), idle time.
-    Only numbers; anything that can't be read is left out."""
+    Only numbers (and names of programs when memory gets tight); anything that can't be read is left out."""
     out = {}
     try:
         import psutil
@@ -343,6 +344,9 @@ def load() -> dict:
         out["cores"] = psutil.cpu_count()
     except Exception:  # noqa: BLE001
         pass
+    mem = memory.report()
+    if mem:
+        out["mem"] = mem
     try:
         net = power.network(power.ip_towards(load_key().get("hub") or ""))
         if net:
@@ -455,6 +459,8 @@ def state() -> tuple[str, str]:
         g = running_game()
         if g:
             return "gaming", f"{g} is running"
+    if memory.full():
+        return "memory", f"memory is almost full ({memory.percent():.0f}%)"
     return "available", ""
 
 
@@ -750,6 +756,10 @@ class Worker:
                     if code != 200:
                         job = None
                     self.trouble_over()
+                elif self.analyser is not None and state()[0] == "memory":
+                    say(f"{state()[1]}: no new work until programs give some back")
+                    self.analyser = None        # what it holds itself (the models) goes first
+                    gc.collect()
                 if job and job.get("kind") == "analyse":
                     self.do_batch(job)
                 elif job and job.get("kind") == "local_scan":

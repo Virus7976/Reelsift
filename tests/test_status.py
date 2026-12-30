@@ -65,6 +65,8 @@ def test_paused_by_the_person_a_game_or_the_hub(work):
     n.switches(False, False)
     n.checked_in(200, state="gaming", reason="x is running")
     assert status.view()["state"] == "paused"
+    n.checked_in(200, state="memory", reason="memory is almost full (93%)")
+    assert (status.view()["state"], status.view()["title"]) == ("attention", "Memory is almost full")
 
 
 def test_the_hub_is_only_unreachable_after_a_few_tries(work):

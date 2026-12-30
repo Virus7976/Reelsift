@@ -259,6 +259,8 @@ def view(d: dict | None = None, running: bool | None = None, now: float | None =
         state, title, detail = PAUSED, "Editing mode is on", "No new work until you resume."
     elif d.get("state") == "gaming":
         state, title, detail = PAUSED, "Paused while a game runs", "It goes on by itself afterwards."
+    elif d.get("state") == "memory":
+        state, title, detail = ATTENTION, "Memory is almost full", "No new work until programs give some back. Close what you don't need, or restart this computer."
     elif d.get("state") == "starting":
         title, detail = "Starting", ""
     elif d.get("scan"):
